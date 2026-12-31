@@ -225,3 +225,147 @@ def test_oversized_upload_returns_413(
         assert resp.status_code == 413
 
     app.dependency_overrides.clear()
+
+
+def test_escalated_conflict_creates_pending_approval_item_and_persists_decision(
+    db_session: Session,
+) -> None:
+    """Even if specialist findings have requires_approval=False and MEDIUM severity,
+    an escalated ConflictResolver disagreement must create a pending approval item."""
+    from app.models.enums import FindingCategory, Severity
+    from app.models.schemas import Finding, SpecialistAgentOutput
+    from app.tools.evidence import make_evidence
+
+    class MediumCircAgent:
+        name = "circulation_agent"
+
+        def analyze(self, *_: Any) -> SpecialistAgentOutput:
+            return SpecialistAgentOutput(
+                agent_name=self.name,
+                status="completed",
+                findings=[
+                    Finding(
+                        finding_id="circ_med",
+                        category=FindingCategory.CIRCULATION,
+                        title="Storage joinery tightens corridor",
+                        description="Storage wall reduces hallway clearance.",
+                        severity=Severity.MEDIUM,
+                        confidence=0.8,
+                        evidence=[make_evidence("brief", "Max storage vs circulation", True)],
+                        assumptions=[],
+                        recommendation="Recess storage into room niches.",
+                        requires_approval=False,
+                    )
+                ],
+                latency_ms=2,
+            )
+
+    class MediumAdjAgent:
+        name = "adjacency_agent"
+
+        def analyze(self, *_: Any) -> SpecialistAgentOutput:
+            return SpecialistAgentOutput(
+                agent_name=self.name,
+                status="completed",
+                findings=[
+                    Finding(
+                        finding_id="adj_med",
+                        category=FindingCategory.ADJACENCY,
+                        title="Kitchen screening partition needed",
+                        description="Partial screen narrows adjacent social circulation.",
+                        severity=Severity.MEDIUM,
+                        confidence=0.8,
+                        evidence=[make_evidence("brief", "Kitchen visual connection", True)],
+                        assumptions=[],
+                        recommendation="Use sliding glazed screen.",
+                        requires_approval=False,
+                    )
+                ],
+                latency_ms=2,
+            )
+
+    from app.graph.workflow import build_review_workflow
+
+    workflow = build_review_workflow(
+        brief_extractor=_offline_extractor(),
+        specialists={
+            "circulation": MediumCircAgent(),
+            "adjacency": MediumAdjAgent(),
+        },
+    )
+    final_state = workflow.invoke(
+        {
+            "run_id": "rev_conflict_approval",
+            "brief": CHALLENGE_BRIEF,
+            "constraints": CHALLENGE_CONSTRAINTS,
+            "agent_statuses": {},
+            "events": [],
+            "errors": [],
+        }
+    )
+    assert len(final_state["agent_disagreements"]) == 1
+    assert len(final_state["approval_items"]) == 1
+    assert final_state["approval_items"][0].finding_id == "conflict_001"
+    assert final_state["approval_items"][0].decision_status.value == "pending"
+    assert final_state["status"].value == "awaiting_approval"
+
+
+def test_unverifiable_brief_only_run_does_not_create_false_conflicts_or_approvals(
+    db_session: Session,
+) -> None:
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[get_brief_extractor] = _offline_extractor
+
+    with TestClient(app) as api_client:
+        resp = api_client.post(
+            "/v1/reviews",
+            json={
+                "brief": CHALLENGE_BRIEF,
+                "constraints": CHALLENGE_CONSTRAINTS,
+                "run_full_review": True,
+            },
+        )
+        assert resp.status_code == 201
+        body = resp.json()
+        # Without geometry, only unverifiable/missing-data findings exist -> no false conflicts or approvals
+        assert body["agent_disagreements"] == []
+        assert body["approval_items"] == []
+        assert body["status"] == "completed"
+        # All executed events must have non-negative measured latency (completed stages >= 1ms)
+        for ev in body["execution_events"]:
+            if ev["event_type"] not in ("specialist_skipped", "extraction_degraded"):
+                assert ev["latency_ms"] is not None and ev["latency_ms"] >= 1
+
+    app.dependency_overrides.clear()
+
+
+def test_unknown_vs_assumed_epistemic_normalization() -> None:
+    from types import SimpleNamespace
+    from app.models.enums import EpistemicStatus
+    from tests.test_brief_extractor import _make_extractor_with_handler, _challenge_gemini_json
+
+    payload = json.loads(_challenge_gemini_json())
+    # Simulate Gemini marking explicit 92 sq m as ASSUMED and missing north as ASSUMED
+    payload["area_sqm"]["status"] = "ASSUMED"
+    payload["missing_information"] = [
+        {
+            "topic": "Missing site setback",
+            "category": "site_context",
+            "status": "ASSUMED",
+            "description": "Site setback distance is missing and not supplied.",
+            "impact": "Cannot verify boundary clearance.",
+            "source": "Not supplied",
+            "confidence": 0.9,
+        }
+    ]
+    extractor = _make_extractor_with_handler(
+        lambda **_: SimpleNamespace(text=json.dumps(payload))
+    )
+    result = extractor.extract(CHALLENGE_BRIEF, CHALLENGE_CONSTRAINTS)
+    sb = result.structured_brief
+    assert sb.area_sqm is not None
+    assert sb.area_sqm.status == EpistemicStatus.VERIFIED
+    assert sb.area_sqm.is_approximate is True
+    missing_setback = [u for u in sb.missing_information if "setback" in u.topic.lower()][0]
+    assert missing_setback.status == EpistemicStatus.UNKNOWN

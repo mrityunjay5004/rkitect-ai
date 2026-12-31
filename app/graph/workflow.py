@@ -294,6 +294,7 @@ def build_review_workflow(
 
         def _run_one(key: str) -> SpecialistAgentOutput:
             agent = agent_registry[key]
+            t0 = time.perf_counter()
             try:
                 return agent.analyze(structured_brief, geometry, geometry_analysis)
             except Exception as exc:
@@ -302,7 +303,7 @@ def build_review_workflow(
                     status="failed",
                     findings=[],
                     missing_information=[],
-                    latency_ms=0,
+                    latency_ms=max(1, int((time.perf_counter() - t0) * 1000)),
                     error=ErrorDetail(
                         code="specialist_agent_failed",
                         message=f"Specialist '{key}' failed safely: {type(exc).__name__}",
@@ -417,6 +418,7 @@ def build_review_workflow(
     def approval_queue_node(state: ReviewGraphState) -> dict[str, Any]:
         start = time.perf_counter()
         findings = state.get("specialist_findings", [])
+        disagreements = state.get("agent_disagreements", [])
         statuses = dict(state.get("agent_statuses", {}))
         events = list(state.get("events", []))
         approval_items: list[ApprovalItem] = []
@@ -429,6 +431,19 @@ def build_review_workflow(
                         title=f.title,
                         recommendation=f.recommendation,
                         severity=f.severity,
+                        decision_status=DecisionStatus.PENDING,
+                    )
+                )
+
+        # Ensure escalated inter-agent conflicts always enter the human approval queue
+        for idx, disagreement in enumerate(disagreements, start=1):
+            if "escalated" in disagreement.resolution_strategy.lower():
+                approval_items.append(
+                    ApprovalItem(
+                        finding_id=f"conflict_{idx:03d}",
+                        title=f"Escalated Conflict: {disagreement.topic}",
+                        recommendation=disagreement.resolution_strategy,
+                        severity=Severity.HIGH,
                         decision_status=DecisionStatus.PENDING,
                     )
                 )

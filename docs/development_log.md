@@ -70,5 +70,18 @@ This log records actual implementation decisions, prompts, corrections, and reje
 
 ### Component Attribution
 - **Human-Directed Architecture & Evaluation**: System boundaries (`AGENTS.md`), milestone specifications, challenge brief constraints, `.env` credential management, and Git/Render deployment ownership.
-- **Coding-Agent-Proposed & Verified Code**: FastAPI routers (`app/api/`), service orchestration (`app/services/`), SQLAlchemy/Pydantic models (`app/models/`), `BriefExtractor` and 5 specialist agents + `ConflictResolver` (`app/agents/`), LangGraph workflow (`app/graph/`), PyMuPDF/OpenCV/Shapely tools (`app/tools/`), synthetic fixture (`sample_data/compact_two_bed_apartment.json`), and 35 automated tests (`tests/`).
+- **Coding-Agent-Proposed & Verified Code**: FastAPI routers (`app/api/`), service orchestration (`app/services/`), SQLAlchemy/Pydantic models (`app/models/`), `BriefExtractor` and 5 specialist agents + `ConflictResolver` (`app/agents/`), LangGraph workflow (`app/graph/`), PyMuPDF/OpenCV/Shapely tools (`app/tools/`), synthetic fixture (`sample_data/compact_two_bed_apartment.json`), and 39 automated tests (`tests/`).
 - **Third-Party Components**: `fastapi`, `uvicorn`, `pydantic`, `pydantic-settings`, `sqlalchemy`, `psycopg[binary]`, `langgraph`, `google-genai`, `shapely`, `opencv-python-headless`, `pymupdf`, `pytest`, `httpx`.
+
+## Post-Deployment Audit Fixes
+
+### Issues Identified & Resolved
+1. **Conflict Escalation → Approval Queue Disconnect (`app/agents/conflict_resolver.py`, `app/graph/workflow.py`)**:
+   - `ConflictResolver.resolve` previously included missing-data notices (`circ_001`, `clear_no_footprints`, `adj_no_rooms`, `priv_unverified`, `daylight_unverifiable`), causing false escalations when geometry was absent, while `approval_queue_node` ignored `agent_disagreements`, leaving `approval_items` empty when escalated conflicts had `MEDIUM` / `requires_approval=False` findings.
+   - Fixed by filtering non-actionable missing-data notices in `ConflictResolver` and having `approval_queue_node` emit pending `ApprovalItem` entries (`conflict_001`, etc.) for all escalated `AgentDisagreement`s.
+2. **Epistemic `UNKNOWN` vs. `ASSUMED` Normalization (`app/agents/brief_extractor.py`)**:
+   - Fixed `validate_and_ground_brief` so explicit user-supplied approximate `area_sqm` (e.g., `92 sq m` in constraints) is classified as `VERIFIED` (`is_approximate=True`) rather than `ASSUMED`, and fixed `detect_uncertainties` so missing/not-supplied items are normalized to `UNKNOWN` even if Gemini tags them `ASSUMED`.
+3. **Failed Specialist Latency Measurement (`app/graph/workflow.py`)**:
+   - Updated `specialist_analysis_node._run_one` to measure actual elapsed `latency_ms` even when a specialist raises an exception.
+4. **Regression Tests (`tests/test_production_readiness.py`)**:
+   - Added 3 regression tests (`test_escalated_conflict_creates_pending_approval_item_and_persists_decision`, `test_unverifiable_brief_only_run_does_not_create_false_conflicts_or_approvals`, `test_unknown_vs_assumed_epistemic_normalization`); all 39 tests pass.

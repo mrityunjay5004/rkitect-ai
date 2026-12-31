@@ -468,6 +468,12 @@ def validate_and_ground_brief(
                 )
                 if has_approx_cue:
                     area.is_approximate = True
+                if area.status == EpistemicStatus.ASSUMED and (
+                    value_str in combined_lower
+                    or (structured_plan_data is not None and structured_plan_data.scale_verified)
+                ):
+                    area.status = EpistemicStatus.VERIFIED
+                    area.confidence = max(area.confidence, 0.9)
 
     # 2. Validate bedroom / bathroom counts against input
     if structured_brief.bedrooms is not None and structured_brief.bedrooms.value is not None:
@@ -652,9 +658,14 @@ def detect_uncertainties(
         if key in seen_topics:
             return
         seen_topics.add(key)
+        lowered_desc = f"{topic} {description} {source}".lower()
+        is_missing_cue = any(
+            cue in lowered_desc
+            for cue in ("missing", "not supplied", "unknown", "unspecified", "unavailable")
+        )
         safe_status = (
             EpistemicStatus.ASSUMED
-            if status == EpistemicStatus.ASSUMED
+            if (status == EpistemicStatus.ASSUMED and not is_missing_cue)
             else EpistemicStatus.UNKNOWN
         )
         uncertainties.append(
