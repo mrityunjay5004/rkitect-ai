@@ -1,56 +1,202 @@
 # RKitect AI
 
-**An Agentic AI System for Residential Architectural Design Review**
+**An Evidence-Grounded, Human-in-the-Loop Agentic System for Residential Architectural Design Review**
 
-RKitect AI is a multi-agent architectural review system that analyses residential apartment briefs and floor-plan inputs to identify design risks, evaluate spatial constraints, surface uncertainty, and coordinate specialist findings before human approval.
+[![Python 3.12](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![LangGraph](https://img.shields.io/badge/LangGraph-Orchestrated-1C3C3C)](https://www.langchain.com/langgraph)
+[![Gemini](https://img.shields.io/badge/Google%20Gemini-google--genai-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
+[![Pydantic v2](https://img.shields.io/badge/Pydantic-v2-E92063)](https://docs.pydantic.dev/)
+[![Tests](https://img.shields.io/badge/Pytest-56%20passed-2EA44F)](tests/)
 
-Built with FastAPI, LangGraph, Gemini, Shapely, and SQLAlchemy, the system combines LLM-powered brief understanding with deterministic geometric analysis and specialist agents.
+RKitect AI evaluates residential apartment briefs and floor plans (`JSON`, `PDF`, `PNG`, `JPG/JPEG`) to surface spatial design risks, detect missing or contradictory requirements, coordinate five specialist architectural checks, and hold escalated design conflicts in a pending human approval queue until a lead architect signs off.
 
-The core principle is simple: **ground every finding in available evidence, explicitly represent uncertainty, and keep critical design decisions under human control.**
+The system is built around a strict engineering principle: **never invent room dimensions, orientations, or verified daylight/clearance claims when inputs are missing or unscaled, and never auto-accept major layout trade-offs.**
+
+---
+
+## Live Deployment
+
+| Resource | URL |
+|---|---|
+| **Live API Base** | https://rkitect-ai-api.onrender.com |
+| **Swagger UI (OpenAPI Docs)** | https://rkitect-ai-api.onrender.com/docs |
+| **Health Check** | https://rkitect-ai-api.onrender.com/health |
+| **GitHub Repository** | https://github.com/mrityunjay5004/rkitect-ai |
+
+> **Availability Note**: Hosted on Render's free tier; idle instances may take ~30–50 seconds to wake on the first request.
+
+---
+
+## Problem Statement & Solution
+
+Single-prompt LLM chatbots fail at architectural design review in predictable ways:
+- They silently invent room dimensions, north arrows, and window sill heights.
+- They present low-confidence visual guesses as verified architectural facts.
+- They miss contradictions inside client briefs (e.g., requesting an eight-seat dining table alongside an open-feeling living room in a compact ~92 sq m apartment).
+- They collapse all reasoning into one opaque prompt with no persistence, audit trail, or human sign-off gate.
+
+**RKitect AI** solves this with a layered FastAPI + LangGraph architecture that separates **Gemini-powered brief/annotation extraction** from **deterministic Shapely geometry**, **rule-based specialist agents**, **explicit epistemic classification**, and **persistent human-approval state** in SQLite/PostgreSQL.
 
 ---
 
 ## Key Capabilities
 
-- **Intelligent Brief Extraction**: Converts unstructured client requirements into structured architectural briefs using Gemini.
-- **Uncertainty & Contradiction Detection**: Identifies missing information, conflicting requirements, and questions requiring clarification.
-- **Multi-Agent Design Review**: Coordinates five specialist agents to assess circulation, daylight, privacy, furniture clearance, and room adjacency.
-- **Geometry-Based Analysis**: Uses Shapely for deterministic spatial checks when structured geometry is available.
-- **Conflict Resolution**: Consolidates specialist findings and identifies disagreements between design considerations.
-- **Human-in-the-Loop Approval**: Maintains an approval queue for findings and decisions instead of automatically accepting major design changes.
-- **Persistent Execution State**: Stores review runs, agent events, and approval decisions.
-- **Failure Handling**: Includes bounded uploads, structured errors, duplicate-decision protection, and graceful handling of unavailable services.
+- **Structured Brief Extraction**: Extracts project type, area, spaces, lifestyle, furniture, privacy, circulation, daylight, and storage requirements with source provenance and confidence scores, with deterministic fallback when Gemini is unavailable.
+- **Uncertainty & Contradiction Detection**: Surfaces missing inputs (north direction, drawing scale, window sills, neighbouring buildings), ambiguous room labels (`Bedroom 2 / Study`), spatial trade-offs, and prioritised clarification questions.
+- **Multi-Format Plan Ingestion**: Supports structured `ApartmentGeometry` JSON, `PyMuPDF` PDF inspection, and `OpenCV` + optional `Gemini Vision` raster (`PNG`/`JPG`) inspection.
+- **Deterministic Geometry Engine**: Computes room areas, furniture overlaps, door-swing intersections, and perimeter clearances with `Shapely`—strictly separating pixel-space (`units="px"`) raster geometry from metric (`units="m"`) CAD geometry.
+- **Five Specialist Agents**: Runs `Circulation`, `Daylight`, `Privacy`, `Clearance`, and `Adjacency` checks concurrently with per-agent exception isolation.
+- **Conflict Resolution & Human Approval Queue**: Surfaces inter-agent disagreements (`ConflictResolver`) and places major findings and escalated conflicts into `approval_items` as `pending` until explicitly accepted or rejected (`409 Conflict` on duplicate decisions).
+- **Full Persistence & Observability**: Persists `review_runs`, `agent_events` (with measured `latency_ms`), `approval_decisions`, and `plan_ingestion_summary` across restarts.
 
 ---
 
 ## System Architecture
 
-The application follows a layered architecture with a stateful LangGraph workflow.
-
 ```mermaid
 flowchart TD
-    A[Client Brief & Floor Plan] --> B[FastAPI]
-    B --> C[Brief Extraction Agent]
-    C --> D[Structured Brief & Uncertainty Analysis]
-    D --> E[Review Planner]
-    E --> F[Plan Ingestion & Geometry Engine]
-    F --> G[LangGraph Workflow]
-    G --> H1[Circulation Agent]
-    G --> H2[Daylight Agent]
-    G --> H3[Privacy Agent]
-    G --> H4[Clearance Agent]
-    G --> H5[Adjacency Agent]
-    H1 --> I[Conflict Resolver]
-    H2 --> I
-    H3 --> I
-    H4 --> I
-    H5 --> I
-    I --> J[Review Synthesis]
-    J --> K[Human Approval Queue]
-    K --> L[Persisted Decisions & Execution Events]
+    IN["Client Brief + Constraints + Optional Plan (JSON / PDF / PNG / JPG)"] --> API["FastAPI Router (/v1/reviews, /v1/reviews/upload)"]
+    API --> WF["LangGraph StateGraph"]
+
+    subgraph WF["LangGraph Stateful Workflow"]
+        PL["1. Planner Node (Selects stages & specialists from inputs)"] --> BE["2. Brief Extraction (Gemini + Grounding + Fallback)"]
+        BE -->|"Plan file or geometry supplied"| PV["3. Plan Validation (PyMuPDF / OpenCV / Vision / JSON)"]
+        BE -->|"Brief-only run"| SA
+        PV -->|"Valid candidate/metric geometry"| GP["4. Geometry Processing (Shapely Engine)"]
+        PV -->|"Unreadable or 0 rooms (degraded)"| SA
+        GP --> SA["5. Specialist Analysis (ThreadPoolExecutor)"]
+        SA --> CR["6. Conflict Resolution (ConflictResolver)"]
+        CR --> SY["7. Synthesis (Severity-sorted next actions)"]
+        SY --> AQ["8. Human Approval Queue (Pending sign-off)"]
+    end
+
+    AQ --> DB["SQLAlchemy Persistence (SQLite locally / PostgreSQL on Render)"]
 ```
 
-For the detailed architecture, component responsibilities, and workflow design, see [Architecture Documentation](docs/architecture.md).
+For layer boundaries and data-flow details, see [docs/architecture.md](docs/architecture.md).
+
+---
+
+## Detailed LangGraph Workflow
+
+Implemented in [`app/graph/workflow.py`](app/graph/workflow.py) using `ReviewGraphState` ([`app/graph/state.py`](app/graph/state.py)):
+
+1. **`planner`**: Inspects `brief`, `constraints`, `plan_file_bytes`, and `apartment_geometry`/`structured_plan_data`. Skips `plan_validation` and `geometry_processing` when no plan is provided, and skips irrelevant specialists (logging `specialist_skipped` events with explicit reasons).
+2. **`brief_extraction`**: Runs `BriefExtractor` (Gemini structured JSON output + `validate_and_ground_brief`), falling back deterministically on API/timeout/malformed errors while preserving the run record.
+3. **`plan_validation`**: Validates file size (`<= 15 MB`), extensions, and magic bytes; parses `JSON`, `PDF`, or `PNG`/`JPG`; emits `plan_validated`, `plan_degraded`, or `plan_unreadable` events.
+4. **`geometry_processing`**: Runs `analyze_geometry` (`Shapely`) on valid polygons. Skips metric shared-wall tolerance (`0.05`) when `units == "px"`.
+5. **`specialist_analysis`**: Executes selected specialists concurrently via `ThreadPoolExecutor`. Any specialist exception or timeout is caught per agent (`status="failed"`, measured `latency_ms`, safe `ErrorDetail`) without aborting sibling specialists.
+6. **`conflict_resolution`**: Runs `ConflictResolver.resolve` over actionable findings (excluding missing-data notices) to expose genuine spatial trade-offs without forcing fake consensus.
+7. **`synthesis`**: Computes `overall_risk_level` and orders top `next_actions` by severity and confidence.
+8. **`approval_queue`**: Enqueues findings with `requires_approval=True` or `HIGH`/`CRITICAL` severity, plus any escalated `AgentDisagreement` (`conflict_001`, ...), all initialized as `decision_status="pending"`. Sets final run status to `awaiting_approval` (or `completed` if no items require approval).
+
+---
+
+## Specialist Agents
+
+All five specialists are deterministic, rule- and geometry-driven Python modules in [`app/agents/`](app/agents/) (LLM calls are used for brief extraction and optional raster annotation inspection, not inside the five specialist rules):
+
+| Agent | Module | Responsibilities | Grounding & Degradation Behaviour |
+|---|---|---|---|
+| **Circulation** | [`circulation_agent.py`](app/agents/circulation_agent.py) | Evaluates disconnected rooms, door-swing intersections, narrow perimeter clearances (`< 0.85m`), and storage-vs-corridor tension. | Skips metric `< 0.85m` thresholds on pixel-space (`units="px"`) geometry; downgrades unverified raster openings to `MEDIUM` / `conf=0.40`. |
+| **Daylight** | [`daylight_agent.py`](app/agents/daylight_agent.py) | Checks prerequisites (true north, window sill heights, neighbouring-building data) and flags windowless rooms. | Treats `UNKNOWN` and `VISUALLY_INFERRED` north orientation as unverified; never invents solar gain or lux values. |
+| **Privacy** | [`privacy_agent.py`](app/agents/privacy_agent.py) | Detects direct doors between public (`living`, `dining`, `kitchen`) and private (`bedroom`, `primary`, `bath`, `study`) rooms, plus WFH/guest dual-use conflicts. | On verified `USER_PROVIDED` JSON doors, emits `HIGH` (`requires_approval=True`); on raster inputs, emits a single `INFO` (`conf=0.35`, `verified=False`) confirmation notice instead of direct-exposure claims. |
+| **Clearance** | [`clearance_agent.py`](app/agents/clearance_agent.py) | Detects `Shapely` furniture-to-furniture overlaps and tight perimeter pull-out clearances (`< 0.75m`). | Never invents furniture footprints; returns `degraded` when footprints are absent and skips metric `< 0.75m` checks on `units="px"`. |
+| **Adjacency** | [`adjacency_agent.py`](app/agents/adjacency_agent.py) | Evaluates kitchen-to-social adjacency, kitchen partial-screening goals, and primary-bedroom/kitchen shared walls. | On raster inputs, emits a single `INFO` (`conf=0.35`, `verified=False`) observation rather than turning unverified edges into confirmed isolation or exposure claims. |
+
+Every `Finding` includes `finding_id`, `category`, `title`, `description`, `severity`, `confidence`, `evidence` (or named `assumptions`), `recommendation`, `requires_approval`, and `decision_status`.
+
+---
+
+## Raster Ingestion & Gemini Vision Pipeline
+
+Implemented in [`app/tools/plan_parser.py`](app/tools/plan_parser.py):
+
+1. **OpenCV Preprocessing**: Decodes `PNG`/`JPG` bytes, counts contours, and extracts well-bounded interior regions (`_extract_enclosed_regions` with morphological wall closing and `_deduplicate_regions` overlap/containment filtering).
+2. **Optional Gemini Vision Annotation Extraction (`GeminiRasterInspector`)**: Extracts visibly printed room labels, normalized `bbox_1000` regions, candidate north arrow, candidate scale bar text, and candidate door/opening connections.
+3. **Strict Connection & Coordinate Gating**:
+   - **No blind positional fallback**: If a Vision room lacks a valid `bbox_1000`, it is retained in `extracted_text` only—never paired with an arbitrary OpenCV polygon.
+   - **Unique deterministic IDs**: `_slugify_room_id` deduplicates repeated labels (`Bedroom`, `Bedroom` → `bedroom`, `bedroom_2`).
+   - **No fabricated coordinates**: Raster windows and openings set `position=None` (never `(0, 0)` or room centroids).
+   - **Connection promotion gate**: A Vision connection is promoted to `doors_and_openings` / `adjacencies` (`VISUALLY_INFERRED`) only if both room IDs resolve uniquely, `is_ambiguous=False`, `evidence_description` is non-empty, `opening_bbox_1000` is valid, `door_arc_visible=True` for doors, and `_opening_consistent_with_rooms` confirms in pixel space (`margin = max(12 px, 3% of max dimension)`) that the opening intersects both room polygons. Self-reported Gemini confidence cannot bypass missing visible evidence.
+   - **Rejected connections**: Retained solely in `plan_ingestion_summary.warnings` (e.g., `Bathroom 1 <-> Dining Area`), never in `doors_and_openings` or `adjacencies`.
+
+> **Important**: All raster-derived room polygons, scale annotations (`1:100`), north arrows, openings, and adjacencies use **pixel coordinates (`units="px"`)** and remain **`VISUALLY_INFERRED` (`verified=False`, `scale_verified=False`)**. Metric clearances and verified solar orientation require confirmed scale / structured geometry.
+
+---
+
+## Evidence Grounding & Epistemic Safety Model
+
+| Classification | Meaning | Where Applied |
+|---|---|---|
+| `VERIFIED` | Explicitly stated in client brief/constraints or backed by verified `USER_PROVIDED` / `DERIVED` CAD geometry. | Pydantic validators reject `VERIFIED` claims with speculative sources or confidence `< 0.5`. |
+| `ASSUMED` | Inferred or downgraded claim backed by an explicit assumption. | `validate_and_ground_brief` downgrades ungrounded model claims (e.g., fabricated orientation/dimensions) to `ASSUMED` (`conf <= 0.35`). |
+| `UNKNOWN` | Missing or unverified architectural input. | Missing north direction, unverified scale, missing window sills, missing neighbouring buildings, `Bedroom 2 / Study` primary role. |
+| `VISUALLY_INFERRED` | Extracted from raster image (`PNG`/`JPG`) or unscaled PDF render in pixel space. | `MeasurementSource.VISUALLY_INFERRED` cannot be marked `verified=True`; specialist findings are capped (`INFO`/`MEDIUM`, `conf <= 0.45`, `requires_approval=False`). |
+
+---
+
+## Human Approval & Conflict Resolution
+
+- `ConflictResolver` ([`app/agents/conflict_resolver.py`](app/agents/conflict_resolver.py)) filters out missing-information notices so brief-only runs do not create false conflicts, and escalates genuine inter-agent trade-offs (e.g., social-zone capacity/screening vs. clear circulation) into `agent_disagreements`.
+- `approval_queue_node` places every `requires_approval=True` / `HIGH` / `CRITICAL` finding and every escalated `AgentDisagreement` (`conflict_001`, ...) into `approval_items` with `decision_status="pending"`.
+- Architects submit `accepted` or `rejected` decisions via `POST /v1/reviews/{run_id}/decisions`. Once decided, duplicate submissions return `409 Conflict` (`DuplicateDecisionError`) to protect audit integrity.
+
+---
+
+## API Endpoint Reference
+
+| Method | Endpoint | Purpose | Success / Key Status Codes |
+|---|---|---|---|
+| `GET` | `/health` | Service and live database connectivity check | `200 OK` / `503 Service Unavailable` |
+| `POST` | `/v1/reviews` | Create review run from JSON (`brief`, `constraints`, optional `apartment_geometry`, `run_full_review`) | `201 Created` / `422` |
+| `POST` | `/v1/reviews/upload` | Create review run with multipart form (`brief`, `constraints_json`, optional `plan_file` `<= 15 MB`) | `201 Created` / `413` / `422` |
+| `POST` | `/v1/reviews/{run_id}/brief` | Run or re-run Gemini brief extraction on an existing run | `200 OK` / `404` |
+| `POST` | `/v1/reviews/{run_id}/run` | Execute the full LangGraph workflow on an existing run | `200 OK` / `404` |
+| `GET` | `/v1/reviews/{run_id}` | Retrieve persisted run state, findings, conflicts, `execution_events`, `plan_ingestion_summary`, and `approval_items` | `200 OK` / `404` |
+| `POST` | `/v1/reviews/{run_id}/decisions` | Accept or reject a pending approval item (`finding_id`, `decision`, optional `reviewer_note`) | `200 OK` / `404` / `409` / `422` |
+
+- Swagger UI: `/docs` · OpenAPI Schema: `/openapi.json`
+- Full request/response examples and Postman collection: [docs/api_examples.md](docs/api_examples.md), [docs/postman_collection.json](docs/postman_collection.json).
+
+---
+
+## API Usage Example
+
+### Upload a Floor Plan Image (`POST /v1/reviews/upload`)
+
+```bash
+curl -X POST "https://rkitect-ai-api.onrender.com/v1/reviews/upload" \
+  -F "brief=Design a compact two-bedroom apartment for a couple who work from home and occasionally host parents. The living room should feel open, the kitchen should be visually connected but not fully exposed, and the primary bedroom should feel private. Maximise storage without making circulation feel narrow." \
+  -F 'constraints_json=["Apartment area: approximately 92 sq m.","The north direction is not supplied.","The plan labels one room as Bedroom 2 / Study.","The client requests both an eight-seat dining table and an open-feeling living room.","The drawing scale may be missing or unreliable.","No information is supplied about window sill heights or neighbouring buildings."]' \
+  -F "plan_file=@sample_data/compact_two_bed_apartment.json"
+```
+
+### Submit a Human Approval Decision (`POST /v1/reviews/{run_id}/decisions`)
+
+```bash
+curl -X POST "https://rkitect-ai-api.onrender.com/v1/reviews/<run_id>/decisions" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "finding_id": "conflict_001",
+    "decision": "accepted",
+    "reviewer_note": "Use an extendable dining table and recessed hallway joinery."
+  }'
+```
+
+---
+
+## Example Persisted Review Lifecycle
+
+Verified on the live Render deployment (`rev_abcd554e2018`, `POST /v1/reviews/upload` → `201 Created`, followed by `GET /v1/reviews/rev_abcd554e2018` → `200 OK`):
+
+- **Extracted**: `8` candidate rooms (`units="px"`, `scale_verified=False`), `3` spatially consistent candidate openings (`VISUALLY_INFERRED`), while the ungrounded `Bathroom 1 <-> Dining Area` connection was rejected into `plan_ingestion_summary.warnings`.
+- **Execution**: `12` persisted `execution_events`, `0` errors.
+- **Findings (`8`)**:
+  - Raster privacy (`priv_raster_candidates`) and adjacency (`adj_raster_unverified`) emitted as `severity="info"`, `confidence=0.35`, `verified=False`, `requires_approval=False`.
+  - Daylight (`daylight_unverifiable`), clearance (`clear_no_footprints`), circulation (`circ_disconnected`, `circ_storage_tension`), and brief-based privacy (`priv_wfh_guest_conflict`) surfaced with explicit provenance and assumptions.
+- **Conflict & Approval**: `1` escalated `AgentDisagreement` created `approval_items: [{"finding_id": "conflict_001", "severity": "high", "decision_status": "pending"}]`, setting run `status` to `"awaiting_approval"`.
 
 ---
 
@@ -58,232 +204,74 @@ For the detailed architecture, component responsibilities, and workflow design, 
 
 | Layer | Technologies |
 |---|---|
-| **API** | FastAPI, Uvicorn |
-| **Agent Orchestration** | LangGraph |
-| **LLM Integration** | Google Gemini, `google-genai` |
-| **Data Validation** | Pydantic v2 |
-| **Geometry Processing** | Shapely |
-| **Plan Ingestion** | PyMuPDF, OpenCV, JSON |
-| **Database** | SQLAlchemy 2.0, SQLite, PostgreSQL |
-| **Testing** | Pytest |
-| **Deployment** | Docker, Docker Compose, Render |
+| **API & Serving** | FastAPI, Uvicorn |
+| **Agent Orchestration** | LangGraph (`StateGraph`) |
+| **LLM & Vision** | Google Gemini (`google-genai`, default `gemini-3.5-flash-lite`) |
+| **Validation & Contracts** | Pydantic v2, `pydantic-settings` |
+| **Plan & Geometry Processing** | Shapely, OpenCV (`opencv-python-headless`), PyMuPDF (`pymupdf`) |
+| **Persistence** | SQLAlchemy 2.0, SQLite (local WAL + FK), PostgreSQL (`psycopg[binary]` on Render) |
+| **Testing** | Pytest, HTTPX |
+| **Deployment** | Docker, Docker Compose, Render (`render.yaml`) |
 
 ---
 
-## Agent Architecture
-
-The review workflow coordinates five specialist agents:
-
-| Specialist | Responsibility |
-|---|---|
-| **Circulation** | Evaluates movement paths and circulation constraints. |
-| **Daylight** | Reviews daylight-related information where supporting evidence is available. |
-| **Privacy** | Identifies potential privacy and exposure concerns. |
-| **Clearance** | Evaluates furniture and spatial clearances using available geometry. |
-| **Adjacency** | Reviews relationships and proximity between spaces. |
-
-Specialists operate on the evidence and constraints supplied to them. Findings include severity, confidence, evidence, and assumptions where applicable.
-
-The `ConflictResolver` consolidates specialist outputs and helps prioritise competing design considerations.
-
----
-
-## Engineering & Reliability
-
-RKitect AI is designed around controlled, traceable execution:
-
-- **Epistemic classification**: Distinguishes `VERIFIED`, `ASSUMED`, and `UNKNOWN` information.
-- **Evidence grounding**: Prevents unsupported assumptions from being presented as verified facts.
-- **Conditional planning**: Skips specialist analysis when required inputs are unavailable and records the reason.
-- **Execution observability**: Persists agent events and workflow transitions for review.
-- **Human approval**: Keeps design decisions `pending` until an explicit decision is submitted.
-- **Duplicate protection**: Returns `409 Conflict` for duplicate approval decisions.
-- **Upload protection**: Enforces a 15 MB file-upload limit (`413 Content Too Large`).
-- **Database reliability**: Supports SQLite and PostgreSQL, with production-oriented connection handling.
-- **Graceful failure handling**: Handles invalid inputs, unreadable plans, and external-service failures.
-
----
-
-## Implementation Milestones
-
-### Milestone 1 — Foundation
-- Layered FastAPI application architecture.
-- SQLAlchemy persistence for `review_runs`, `agent_events`, and `approval_decisions`.
-- Strict Pydantic v2 request and response schemas.
-- Health endpoint and foundational review APIs.
-- Automated test foundation.
-
-### Milestone 2 — Brief Extraction Agent
-- Gemini-powered structured brief extraction using the official `google-genai` SDK.
-- Structured JSON output and epistemic classification.
-- Uncertainty and contradiction detection.
-- Prioritised clarification questions.
-- Unsupported-claim blocking or confidence downgrading.
-- Graceful fallback handling.
-
-### Milestone 3 — Plan Ingestion & Multi-Agent Review
-- PDF, image, and JSON plan ingestion.
-- OpenCV and PyMuPDF preprocessing.
-- Shapely-based deterministic geometry engine.
-- Five specialist review agents.
-- Conflict resolution and synthesis.
-- Stateful LangGraph workflow with concurrent specialist execution.
-- Human approval queue.
-
-### Milestone 4 — Production & Submission Readiness
-- SQLite WAL and foreign-key support.
-- PostgreSQL compatibility and connection handling.
-- Structured JSON logging and execution-event persistence.
-- Bounded file uploads and duplicate-decision protection.
-- Dockerfile, Docker Compose, and Render configuration.
-- API examples, Postman collection, and demo documentation.
-
----
-
-## API Reference
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/health` | Application and database health check |
-| `POST` | `/v1/reviews` | Create an architectural review |
-| `POST` | `/v1/reviews/upload` | Create a review with an uploaded plan file |
-| `POST` | `/v1/reviews/{run_id}/brief` | Run or re-run brief extraction |
-| `POST` | `/v1/reviews/{run_id}/run` | Execute the full LangGraph workflow |
-| `GET` | `/v1/reviews/{run_id}` | Retrieve review state, findings, and events |
-| `POST` | `/v1/reviews/{run_id}/decisions` | Submit a human approval decision |
-
-- Interactive API documentation: `/docs`
-- OpenAPI specification: `/openapi.json`
-- See [API Examples](docs/api_examples.md) for copy-paste cURL and PowerShell requests.
-
----
-
-## Local Setup
+## Local Setup & Configuration
 
 ### Prerequisites
-- Python 3.11 or newer
-- `pip`
+- Python 3.11+ (verified on Python 3.12.2)
 - Google Gemini API key
 
-### 1. Clone the repository
-```bash
+### Setup Steps
+```powershell
 git clone https://github.com/mrityunjay5004/rkitect-ai.git
 cd rkitect-ai
-```
-
-### 2. Create a virtual environment
-
-Windows PowerShell:
-```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-```
-
-Linux/macOS:
-```bash
-python -m venv .venv
-source .venv/bin/activate
-```
-
-### 3. Install dependencies
-```bash
 pip install -r requirements.txt
-```
-
-### 4. Configure environment variables
-
-Windows PowerShell:
-```powershell
 Copy-Item .env.example .env
 ```
 
-Linux/macOS:
-```bash
-cp .env.example .env
-```
-
-Configure your Gemini API key inside `.env`:
+Set your local credentials in `.env` (never commit `.env`):
 ```env
-GEMINI_API_KEY=your_gemini_api_key
+GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-3.5-flash-lite
-```
-Keep `.env` private. Never commit API keys or other secrets.
-
-### 5. Run the test suite
-```bash
-pytest -v
+DATABASE_URL=sqlite:///./rkitect_ai.db
 ```
 
-### 6. Start the API server
-```bash
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+Run tests and start the server:
+```powershell
+.\.venv\Scripts\pytest.exe -v
+.\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
-
-Access the application:
-- Health check: `http://127.0.0.1:8000/health`
-- Swagger UI: `http://127.0.0.1:8000/docs`
-- OpenAPI: `http://127.0.0.1:8000/openapi.json`
 
 ---
 
-## Docker Deployment
+## Docker & Render Deployment
 
-Build and start the application:
+### Local Docker
 ```bash
 docker compose up --build
 ```
-The Docker Compose configuration uses a persistent data volume (`./data:/data`) for SQLite storage.
+`docker-compose.yml` mounts `./data:/data` for persistent SQLite storage and exposes port `8000` with a `/health` check.
 
----
-
-## Render Deployment
-
-The repository includes a `render.yaml` blueprint configuration for:
-- A Docker-based web service named `rkitect-ai-api`.
-- A managed PostgreSQL database named `rkitect-db`.
-- Database connection configuration through `DATABASE_URL`.
-- A health check using `/health`.
-- Secure Gemini API key configuration through the Render dashboard.
-
-Set `GEMINI_API_KEY` as a secret environment variable in Render before using Gemini-powered functionality.
-
-> **Availability note**: Render free web services may spin down after inactivity. Use an always-on service configuration when uninterrupted availability is required for a live evaluation.
+### Render (`render.yaml`)
+`render.yaml` provisions:
+- **`rkitect-ai-api`**: Docker web service with `healthCheckPath: /health`.
+- **`rkitect-db`**: Managed PostgreSQL database bound to `DATABASE_URL` (normalized to `postgresql+psycopg://` in `app/models/db.py`, avoiding Render's ephemeral local filesystem).
+- **`GEMINI_API_KEY`**: Configured as a secret (`sync: false`) in the Render dashboard.
+- **Additive Schema Migration**: `init_db()` safely inspects and adds `plan_ingestion_summary_json` on startup, handling concurrent multi-worker starts idempotently.
 
 ---
 
 ## Testing & Evaluation
 
-The local verification suite reported:
-- **36 automated tests passed** (0 failed, 0 skipped).
-- Live Gemini brief extraction successfully exercised (`gemini-3.5-flash-lite`).
-- API lifecycle, persistence across server restarts, approval decisions, and failure handling tested.
-- Duplicate approval requests correctly return `409 Conflict`.
-- Unreadable image input handled without treating it as valid geometry.
-
-See [Evaluation Results](docs/evaluation.md) for the documented scenarios and outcomes.
-
----
-
-## Known Limitations
-
-Transparency is important when reviewing architectural systems:
-- Raster image and PDF ingestion currently performs preprocessing and text/contour extraction. It does not claim to generate verified room polygons or metric scale from arbitrary floor plans.
-- Reliable Shapely clearance and overlap checks require structured `ApartmentGeometry` or JSON geometry input.
-- Specialist agents currently use deterministic rule-based analysis rather than independent LLM reasoning.
-- Docker image building was not executed in the local environment because Docker CLI was unavailable.
-- Live PostgreSQL and public HTTPS deployment require deployment-environment verification.
-
-These limitations are intentionally surfaced rather than hidden behind unsupported architectural claims.
-
----
-
-## Documentation
-
-- [Architecture & Workflow](docs/architecture.md)
-- [API Examples](docs/api_examples.md)
-- [Postman Collection](docs/postman_collection.json)
-- [Five-Minute Demo Script](docs/demo_script.md)
-- [Challenge Evaluation](docs/evaluation.md)
+Executed `.\.venv\Scripts\pytest.exe -v`:
+- **56 passed in 4.17s** (`0` failed, `0` skipped; external Gemini API calls mocked in automated tests).
+- Coverage includes:
+  - Health, SQLite persistence across restarts, and PostgreSQL URL normalization.
+  - Brief extraction, epistemic downgrading (`VERIFIED`/`ASSUMED`/`UNKNOWN`), deduplication, and Gemini failure/malformed-JSON recovery.
+  - `JSON`/`PDF`/`PNG`/`JPG` ingestion, `Shapely` overlap/clearance/door-swing checks, spatial consistency gating, three-room junction safety, and `USER_PROVIDED` JSON parity.
+  - Approval lifecycle (`pending` → `accepted`/`rejected`, `409 Conflict` duplicates, `422`/`404`, `plan_ingestion_summary` persistence, and concurrent `init_db` migration safety).
 
 ---
 
@@ -292,16 +280,18 @@ These limitations are intentionally surfaced rather than hidden behind unsupport
 ```text
 rkitect-ai/
 ├── app/
-│   ├── agents/
-│   ├── graph/
-│   ├── tools/
-│   ├── api/
-│   ├── models/
-│   ├── services/
+│   ├── agents/          # BriefExtractor, 5 specialists, ConflictResolver
+│   ├── api/             # FastAPI routers (/health, /v1/reviews)
+│   ├── graph/           # LangGraph StateGraph & ReviewGraphState
+│   ├── models/          # SQLAlchemy ORM (db.py), enums, Pydantic v2 schemas
+│   ├── services/        # Review lifecycle, persistence, approval state transitions
+│   ├── tools/           # plan_parser.py, geometry.py, validators.py, evidence.py
+│   ├── config.py        # Environment-based settings
+│   ├── logging_config.py
 │   └── main.py
 ├── docs/
-│   ├── architecture.md
 │   ├── api_examples.md
+│   ├── architecture.md
 │   ├── demo_script.md
 │   ├── development_log.md
 │   ├── evaluation.md
@@ -319,19 +309,32 @@ rkitect-ai/
 
 ---
 
-## Development Approach
+## Known Limitations & Future Improvements
 
-This project was developed using an AI-assisted engineering workflow with explicit human oversight.
+- **No Frontend UI**: Backend API + Swagger UI only (`GET /docs`).
+- **Raster Geometry Is Pixel-Space & Unverified**: Raster uploads do not produce verified metric dimensions, furniture footprints, or verified solar orientation; reliable metric clearance checks require structured `ApartmentGeometry` JSON or confirmed scale calibration.
+- **Deterministic Specialists**: The five specialist agents use deterministic `Shapely` and architectural rules rather than separate LLM calls; future iterations can add scale-bar calibration and optional LLM-assisted spatial commentary behind the same grounding validators.
+- **Render Free-Tier Spin-Down**: Free web services spin down after inactivity and free PostgreSQL tiers have expiration limits.
 
-The development process includes:
-- Documented implementation milestones and engineering decisions.
-- Coding-agent prompts, corrections, and rejected suggestions.
-- Human review of generated code and architectural decisions.
-- Automated tests for core functionality and failure scenarios.
+---
 
-See [AGENTS.md](AGENTS.md) and [Development Log](docs/development_log.md) for development practices and implementation history.
+## Documentation & Demo Resources
+
+- [Architecture & Workflow](docs/architecture.md)
+- [Challenge Evaluation](docs/evaluation.md)
+- [Five-Minute Demo Script](docs/demo_script.md)
+- [API Examples (cURL & PowerShell)](docs/api_examples.md)
+- [Postman Collection](docs/postman_collection.json)
+- [Engineering & Coding-Agent Log](docs/development_log.md)
+- [Engineering Rules & Conventions](AGENTS.md)
+
+---
+
+## AI-Assisted Development Practices
+
+Built incrementally across four milestones using repository-scoped engineering rules ([`AGENTS.md`](AGENTS.md)) and an auditable decision log ([`docs/development_log.md`](docs/development_log.md)), recording human-directed prompts, caught coding-agent defects (e.g., `response_schema` `exclusiveMinimum` rejection, blind OpenCV index fallback, and `init_db` concurrent migration race), and component attribution.
 
 ---
 
 Built by **Mrityunjay Tiwari**  
-[GitHub](https://github.com/mrityunjay5004) · [GitHub Repository](https://github.com/mrityunjay5004/rkitect-ai) · [LinkedIn](https://www.linkedin.com/in/mrityunjaytiwari5004/)
+[GitHub](https://github.com/mrityunjay5004) · [Repository](https://github.com/mrityunjay5004/rkitect-ai) · [LinkedIn](https://www.linkedin.com/in/mrityunjaytiwari5004/)
