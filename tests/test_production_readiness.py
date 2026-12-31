@@ -589,3 +589,217 @@ def test_unknown_vs_assumed_epistemic_normalization() -> None:
     assert sb.area_sqm.is_approximate is True
     missing_setback = [u for u in sb.missing_information if "setback" in u.topic.lower()][0]
     assert missing_setback.status == EpistemicStatus.UNKNOWN
+
+
+def test_plan_ingestion_summary_persists_from_post_upload_to_get_with_rejected_warnings(
+    db_session: Session, monkeypatch: Any
+) -> None:
+    from types import SimpleNamespace
+    import cv2
+    import numpy as np
+    import app.tools.plan_parser as plan_parser_mod
+
+    img = np.full((300, 400, 3), 255, dtype=np.uint8)
+    ok, buf = cv2.imencode(".png", img)
+    assert ok
+
+    vision_payload = {
+        "rooms": [
+            {"label": "Bathroom 1", "bbox_1000": [50, 50, 400, 400], "has_window_visible": True, "is_private": True},
+            {"label": "Dining Area", "bbox_1000": [50, 500, 400, 900], "has_window_visible": False, "is_private": False},
+        ],
+        "connections": [
+            {
+                "room_a_label": "Bathroom 1",
+                "room_b_label": "Dining Area",
+                "kind": "door",
+                "door_arc_visible": False,
+                "evidence_description": "No visible door arc.",
+                "confidence": 0.9,
+                "is_ambiguous": True,
+                "opening_bbox_1000": [150, 400, 250, 500],
+            }
+        ],
+        "north_arrow_detected": True,
+        "north_direction_text": "N",
+        "scale_bar_detected": True,
+        "scale_text": "1:100",
+    }
+
+    class _FakeModels:
+        def generate_content(self, **_: Any) -> Any:
+            return SimpleNamespace(text=json.dumps(vision_payload))
+
+    fake_inspector = plan_parser_mod.GeminiRasterInspector(
+        settings=Settings(gemini_api_key="test-key", _env_file=None),
+        client=SimpleNamespace(models=_FakeModels()),
+    )
+    monkeypatch.setattr(
+        plan_parser_mod,
+        "GeminiRasterInspector",
+        lambda *args, **kwargs: fake_inspector,
+    )
+
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[get_brief_extractor] = _offline_extractor
+
+    with TestClient(app) as api_client:
+        post_resp = api_client.post(
+            "/v1/reviews/upload",
+            data={
+                "brief": CHALLENGE_BRIEF,
+                "constraints_json": json.dumps(CHALLENGE_CONSTRAINTS),
+            },
+            files={"plan_file": ("plan.png", buf.tobytes(), "image/png")},
+        )
+        assert post_resp.status_code == 201
+        post_body = post_resp.json()
+        run_id = post_body["run_id"]
+        post_summary = post_body["plan_ingestion_summary"]
+        assert post_summary is not None
+        assert any("Bathroom 1 <-> Dining Area" in w for w in post_summary["warnings"])
+
+        get_resp = api_client.get(f"/v1/reviews/{run_id}")
+        assert get_resp.status_code == 200
+        get_body = get_resp.json()
+        assert get_body["plan_ingestion_summary"] == post_summary
+
+    app.dependency_overrides.clear()
+
+
+def test_legacy_review_run_without_plan_ingestion_summary_returns_null_and_migrates(
+    tmp_path: Path,
+) -> None:
+    from sqlalchemy import text
+    from app.models.db import init_db
+
+    db_path = tmp_path / "legacy.db"
+    legacy_engine = create_engine(
+        f"sqlite:///{db_path}", connect_args={"check_same_thread": False}, future=True
+    )
+    # Create legacy schema lacking plan_ingestion_summary_json
+    with legacy_engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE review_runs (
+                    run_id VARCHAR(64) PRIMARY KEY,
+                    brief TEXT NOT NULL,
+                    constraints_json TEXT NOT NULL DEFAULT '[]',
+                    structured_plan_json TEXT,
+                    plan_file_path VARCHAR(512),
+                    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+                    structured_brief_json TEXT,
+                    missing_information_json TEXT NOT NULL DEFAULT '[]',
+                    contradictions_json TEXT NOT NULL DEFAULT '[]',
+                    specialist_findings_json TEXT NOT NULL DEFAULT '[]',
+                    agent_disagreements_json TEXT NOT NULL DEFAULT '[]',
+                    synthesis_json TEXT,
+                    approval_items_json TEXT NOT NULL DEFAULT '[]',
+                    errors_json TEXT NOT NULL DEFAULT '[]',
+                    created_at DATETIME,
+                    updated_at DATETIME
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO review_runs (run_id, brief, status) VALUES ('rev_legacy_001', 'Legacy residential brief for testing.', 'completed')"
+            )
+        )
+
+    # init_db must safely add plan_ingestion_summary_json without failing or losing data
+    init_db(legacy_engine)
+    SessionLegacy = sessionmaker(bind=legacy_engine, expire_on_commit=False)
+
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: SessionLegacy()
+    with TestClient(app) as api_client:
+        resp = api_client.get("/v1/reviews/rev_legacy_001")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["run_id"] == "rev_legacy_001"
+        assert body["plan_ingestion_summary"] is None
+
+    app.dependency_overrides.clear()
+    legacy_engine.dispose()
+
+
+def test_init_db_handles_concurrent_duplicate_column_race(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import app.models.db as db_mod
+    from sqlalchemy import inspect as sa_inspect
+
+    db_path = tmp_path / "race.db"
+    race_engine = create_engine(
+        f"sqlite:///{db_path}", connect_args={"check_same_thread": False}, future=True
+    )
+    Base.metadata.create_all(bind=race_engine)
+
+    # First inspect call omits plan_ingestion_summary_json to simulate stale pre-ALTER read,
+    # while the real table already has the column (added by a concurrent worker).
+    calls = {"n": 0}
+
+    class _StaleInspector:
+        def __init__(self, real_inspector: Any) -> None:
+            self._real = real_inspector
+
+        def get_columns(self, table_name: str) -> list[dict[str, Any]]:
+            calls["n"] += 1
+            cols = self._real.get_columns(table_name)
+            if calls["n"] == 1:
+                return [c for c in cols if c["name"] != "plan_ingestion_summary_json"]
+            return cols
+
+    monkeypatch.setattr(db_mod, "inspect", lambda eng: _StaleInspector(sa_inspect(eng)))
+    # Must succeed without raising duplicate column error
+    db_mod.init_db(race_engine)
+    assert calls["n"] == 2
+    race_engine.dispose()
+
+
+def test_init_db_reraises_genuine_migration_failure_when_column_still_absent(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import pytest
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+    import app.models.db as db_mod
+
+    db_path = tmp_path / "fail_mig.db"
+    fail_engine = create_engine(
+        f"sqlite:///{db_path}", connect_args={"check_same_thread": False}, future=True
+    )
+    with fail_engine.begin() as conn:
+        conn.execute(text("CREATE TABLE review_runs (run_id VARCHAR(64) PRIMARY KEY, brief TEXT NOT NULL)"))
+
+    real_begin = fail_engine.begin
+
+    class _WrappedConn:
+        def __init__(self, real_ctx: Any) -> None:
+            self._real_ctx = real_ctx
+            self._conn: Any = None
+
+        def __enter__(self) -> "_WrappedConn":
+            self._conn = self._real_ctx.__enter__()
+            return self
+
+        def __exit__(self, *args: Any) -> Any:
+            return self._real_ctx.__exit__(*args)
+
+        def execute(self, stmt: Any, *args: Any, **kwargs: Any) -> Any:
+            if "ALTER TABLE" in str(stmt):
+                raise OperationalError("ALTER TABLE", {}, Exception("permission denied"))
+            return self._conn.execute(stmt, *args, **kwargs)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._conn, name)
+
+    monkeypatch.setattr(fail_engine, "begin", lambda: _WrappedConn(real_begin()))
+    with pytest.raises(OperationalError, match="permission denied"):
+        db_mod.init_db(fail_engine)
+
+    fail_engine.dispose()

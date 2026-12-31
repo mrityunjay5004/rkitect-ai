@@ -218,6 +218,22 @@ def run_full_review_workflow(
     record.approval_items_json = json.dumps(
         [a.model_dump(mode="json") for a in approval_items]
     )
+
+    parse_res = final_state.get("plan_parse_result")
+    plan_summary = (
+        {
+            "file_name": parse_res.file_name,
+            "file_type": parse_res.file_type,
+            "is_readable": parse_res.is_readable,
+            "scale_verified": parse_res.scale_verified,
+            "warnings": parse_res.warnings,
+        }
+        if parse_res is not None
+        else None
+    )
+    record.plan_ingestion_summary_json = (
+        json.dumps(plan_summary) if plan_summary is not None else None
+    )
     record.updated_at = utc_now()
 
     for ev in final_state.get("events", []):
@@ -252,18 +268,6 @@ def run_full_review_workflow(
     db.commit()
     db.refresh(record)
 
-    parse_res = final_state.get("plan_parse_result")
-    plan_summary = (
-        {
-            "file_name": parse_res.file_name,
-            "file_type": parse_res.file_type,
-            "is_readable": parse_res.is_readable,
-            "scale_verified": parse_res.scale_verified,
-            "warnings": parse_res.warnings,
-        }
-        if parse_res is not None
-        else None
-    )
     return _to_review_response(
         record,
         agent_execution_statuses=final_state.get("agent_statuses", {}),
@@ -413,6 +417,10 @@ def _to_review_response(
         for ev in hydrated_events:
             statuses[ev.agent_name] = ev.event_type
 
+    hydrated_summary = plan_ingestion_summary
+    if hydrated_summary is None and record.plan_ingestion_summary_json:
+        hydrated_summary = json.loads(record.plan_ingestion_summary_json)
+
     return ReviewResponse(
         run_id=record.run_id,
         status=ReviewStatus(record.status),
@@ -445,7 +453,7 @@ def _to_review_response(
         ],
         agent_execution_statuses=statuses,
         execution_events=hydrated_events,
-        plan_ingestion_summary=plan_ingestion_summary,
+        plan_ingestion_summary=hydrated_summary,
         errors=[
             ErrorDetail.model_validate(item) for item in json.loads(record.errors_json)
         ],

@@ -4,8 +4,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Generator
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine, event, text
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 from app.config import get_settings
@@ -43,6 +44,7 @@ class ReviewRun(Base):
     agent_disagreements_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     synthesis_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     approval_items_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    plan_ingestion_summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     errors_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
@@ -133,8 +135,20 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expi
 
 
 def init_db(target_engine: Engine | None = None) -> None:
-    """Create database tables if they do not exist."""
-    Base.metadata.create_all(bind=target_engine or engine)
+    """Create database tables and apply safe, concurrency-safe additive migrations."""
+    eng = target_engine or engine
+    Base.metadata.create_all(bind=eng)
+    existing_cols = {col["name"] for col in inspect(eng).get_columns("review_runs")}
+    if "plan_ingestion_summary_json" not in existing_cols:
+        try:
+            with eng.begin() as conn:
+                conn.execute(
+                    text("ALTER TABLE review_runs ADD COLUMN plan_ingestion_summary_json TEXT")
+                )
+        except (OperationalError, ProgrammingError):
+            refreshed_cols = {col["name"] for col in inspect(eng).get_columns("review_runs")}
+            if "plan_ingestion_summary_json" not in refreshed_cols:
+                raise
 
 
 def check_db_connection(db: Session) -> bool:
