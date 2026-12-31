@@ -78,54 +78,71 @@ class PrivacyAgent:
             geometry.units == "px"
             or geometry.scale.source_type == MeasurementSource.VISUALLY_INFERRED
         )
-        for opening in geometry.doors_and_openings:
-            connected = set(opening.connects_rooms)
-            pub_hit = connected & public_ids
-            priv_hit = connected & private_ids
-            if pub_hit and priv_hit:
-                pub_names = ", ".join(room_labels[r] for r in pub_hit)
-                priv_names = ", ".join(room_labels[r] for r in priv_hit)
-                findings.append(
-                    Finding(
-                        finding_id=f"priv_direct_{opening.opening_id}",
-                        category=FindingCategory.PRIVACY,
-                        title=f"Direct door exposure between {priv_names} and {pub_names}",
-                        description=(
-                            f"Opening '{opening.opening_id}' connects '{priv_names}' directly to '{pub_names}' "
-                            "without an intermediate hallway or privacy vestibule."
-                            + (
-                                " Note: connection is visually inferred from an unverified raster image."
-                                if is_raster_inferred
-                                else ""
-                            )
-                        ),
-                        severity=Severity.MEDIUM if is_raster_inferred else Severity.HIGH,
-                        confidence=0.45 if is_raster_inferred else 0.9,
-                        evidence=[
-                            make_evidence(
-                                f"geometry.doors_and_openings.{opening.opening_id}",
-                                f"Connects {opening.connects_rooms}",
-                                verified=not is_raster_inferred,
-                            )
-                        ],
-                        assumptions=(
-                            [
-                                "Door connection was visually inferred from an unverified raster plan; confirm on a scaled drawing.",
-                                "Acoustic and visual exposure depends on door solid-core rating and swing direction.",
-                            ]
-                            if is_raster_inferred
-                            else [
-                                "Acoustic and visual exposure depends on door solid-core rating and swing direction."
-                            ]
-                        ),
-                        recommendation=(
-                            "Introduce a short privacy lobby/corridor buffer or reorient the door swing "
-                            "away from main living sightlines."
-                        ),
-                        requires_approval=not is_raster_inferred,
-                        decision_status=DecisionStatus.PENDING,
-                    )
+        if is_raster_inferred:
+            findings.append(
+                Finding(
+                    finding_id="priv_raster_candidates",
+                    category=FindingCategory.PRIVACY,
+                    title="Candidate door openings from raster image require architect confirmation",
+                    description=(
+                        f"{len(geometry.doors_and_openings)} candidate opening(s) were visually inferred "
+                        "from an unverified raster image. No direct-visibility or privacy-exposure conclusion "
+                        "is drawn until door locations and receiving rooms are confirmed on a scaled plan."
+                    ),
+                    severity=Severity.INFO,
+                    confidence=0.35,
+                    evidence=[
+                        make_evidence(
+                            "geometry.doors_and_openings",
+                            f"{len(geometry.doors_and_openings)} VISUALLY_INFERRED candidate opening(s).",
+                            verified=False,
+                        )
+                    ],
+                    assumptions=[
+                        "Raster door associations are unverified and may misassign adjacent rooms."
+                    ],
+                    recommendation="Confirm exact door swing directions and room connections on a verified plan.",
+                    requires_approval=False,
+                    decision_status=DecisionStatus.PENDING,
                 )
+            )
+        else:
+            for opening in geometry.doors_and_openings:
+                connected = set(opening.connects_rooms)
+                pub_hit = connected & public_ids
+                priv_hit = connected & private_ids
+                if pub_hit and priv_hit:
+                    pub_names = ", ".join(room_labels[r] for r in pub_hit)
+                    priv_names = ", ".join(room_labels[r] for r in priv_hit)
+                    findings.append(
+                        Finding(
+                            finding_id=f"priv_direct_{opening.opening_id}",
+                            category=FindingCategory.PRIVACY,
+                            title=f"Direct door exposure between {priv_names} and {pub_names}",
+                            description=(
+                                f"Opening '{opening.opening_id}' connects '{priv_names}' directly to '{pub_names}' "
+                                "without an intermediate hallway or privacy vestibule."
+                            ),
+                            severity=Severity.HIGH,
+                            confidence=0.9,
+                            evidence=[
+                                make_evidence(
+                                    f"geometry.doors_and_openings.{opening.opening_id}",
+                                    f"Connects {opening.connects_rooms}",
+                                    verified=True,
+                                )
+                            ],
+                            assumptions=[
+                                "Acoustic and visual exposure depends on door solid-core rating and swing direction."
+                            ],
+                            recommendation=(
+                                "Introduce a short privacy lobby/corridor buffer or reorient the door swing "
+                                "away from main living sightlines."
+                            ),
+                            requires_approval=True,
+                            decision_status=DecisionStatus.PENDING,
+                        )
+                    )
 
         if structured_brief and any(
             "bedroom 2" in a.term.lower() or "study" in a.term.lower()

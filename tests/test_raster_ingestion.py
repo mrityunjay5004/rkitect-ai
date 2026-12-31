@@ -71,9 +71,36 @@ def test_uploaded_sample_floor_plan_image_extracts_candidate_rooms_without_verif
             {"label": "Balcony", "bbox_1000": [10, 270, 80, 560], "has_window_visible": True, "is_private": False},
         ],
         "connections": [
-            {"room_a_label": "Primary Bedroom", "room_b_label": "Living Area", "kind": "door"},
-            {"room_a_label": "Living Area", "room_b_label": "Dining Area", "kind": "opening"},
-            {"room_a_label": "Kitchen", "room_b_label": "Dining Area", "kind": "opening"},
+            {
+                "room_a_label": "Primary Bedroom",
+                "room_b_label": "Living Area",
+                "kind": "door",
+                "door_arc_visible": True,
+                "evidence_description": "Quarter-circle door swing arc drawn on right wall of Primary Bedroom.",
+                "confidence": 0.9,
+                "is_ambiguous": False,
+                "opening_bbox_1000": [380, 220, 490, 290],
+            },
+            {
+                "room_a_label": "Living Area",
+                "room_b_label": "Dining Area",
+                "kind": "opening",
+                "door_arc_visible": False,
+                "evidence_description": "Open gap between living and dining floor zones.",
+                "confidence": 0.85,
+                "is_ambiguous": False,
+                "opening_bbox_1000": [520, 270, 560, 560],
+            },
+            {
+                "room_a_label": "Kitchen",
+                "room_b_label": "Dining Area",
+                "kind": "opening",
+                "door_arc_visible": False,
+                "evidence_description": "Unwalled pass-through opening below kitchen counter.",
+                "confidence": 0.8,
+                "is_ambiguous": False,
+                "opening_bbox_1000": [440, 560, 500, 680],
+            },
         ],
         "north_arrow_detected": True,
         "north_direction_text": "N (up)",
@@ -139,13 +166,259 @@ def test_uploaded_sample_floor_plan_image_extracts_candidate_rooms_without_verif
             assert finding.confidence <= 0.45
             assert all(ev.verified is False for ev in finding.evidence)
 
-    # Privacy still surfaces the inferred direct-door risk with downgraded confidence
-    assert any(
-        "primary bedroom" in f.title.lower() and "living area" in f.title.lower()
-        for f in final_state["specialist_findings"]
-    )
+    # Privacy must NOT emit priv_direct_* from unverified raster openings; emits one INFO observation
+    finding_ids = [f.finding_id for f in final_state["specialist_findings"]]
+    assert not any(fid.startswith("priv_direct_") for fid in finding_ids)
+    assert "priv_raster_candidates" in finding_ids
+    priv_info = [f for f in final_state["specialist_findings"] if f.finding_id == "priv_raster_candidates"][0]
+    assert priv_info.severity == Severity.INFO
+    assert priv_info.requires_approval is False
+    assert all(ev.verified is False for ev in priv_info.evidence)
+
+    # Adjacency must emit only unverified informational observation on raster input
+    assert "adj_raster_unverified" in finding_ids
+    assert not any(fid.startswith("adj_kitchen_") for fid in finding_ids)
     # Daylight still flags unverified orientation/sill/neighbour data
     assert any(f.finding_id == "daylight_unverifiable" for f in final_state["specialist_findings"])
+
+
+def test_ambiguous_or_ungrounded_connections_rejected_even_with_high_confidence() -> None:
+    img = np.full((300, 400, 3), 255, dtype=np.uint8)
+    ok, buf = cv2.imencode(".png", img)
+    assert ok
+
+    inspector = _make_mock_raster_inspector(
+        {
+            "rooms": [
+                {"label": "Primary Bedroom", "bbox_1000": [80, 20, 520, 270]},
+                {"label": "Bathroom 1", "bbox_1000": [520, 20, 820, 220]},
+                {"label": "Living Area", "bbox_1000": [80, 270, 540, 560]},
+                {"label": "Bathroom 2", "bbox_1000": [680, 520, 820, 650]},
+            ],
+            "connections": [
+                {
+                    # Ambiguous even with high self-reported confidence
+                    "room_a_label": "Primary Bedroom",
+                    "room_b_label": "Bathroom 1",
+                    "kind": "door",
+                    "door_arc_visible": True,
+                    "evidence_description": "Wall near Bathroom 1 top edge.",
+                    "confidence": 0.99,
+                    "is_ambiguous": True,
+                    "opening_bbox_1000": [500, 100, 540, 180],
+                },
+                {
+                    # No visible door arc even with confidence=0.99
+                    "room_a_label": "Living Area",
+                    "room_b_label": "Bathroom 2",
+                    "kind": "door",
+                    "door_arc_visible": False,
+                    "evidence_description": "Adjacent zone near Bathroom 2.",
+                    "confidence": 0.99,
+                    "is_ambiguous": False,
+                    "opening_bbox_1000": [540, 500, 680, 540],
+                },
+                {
+                    # Missing opening_bbox_1000
+                    "room_a_label": "Primary Bedroom",
+                    "room_b_label": "Living Area",
+                    "kind": "door",
+                    "door_arc_visible": True,
+                    "evidence_description": "Door arc seen on right wall.",
+                    "confidence": 0.95,
+                    "is_ambiguous": False,
+                    "opening_bbox_1000": None,
+                },
+                {
+                    # Missing evidence description
+                    "room_a_label": "Living Area",
+                    "room_b_label": "Bathroom 1",
+                    "kind": "opening",
+                    "door_arc_visible": False,
+                    "evidence_description": "",
+                    "confidence": 0.95,
+                    "is_ambiguous": False,
+                    "opening_bbox_1000": [520, 220, 580, 270],
+                },
+            ],
+        }
+    )
+    res = parse_plan_file("ambig_doors.png", buf.tobytes(), raster_inspector=inspector)
+    assert res.is_readable is True
+    assert res.geometry is not None
+    assert res.geometry.doors_and_openings == []
+    assert res.geometry.adjacencies == []
+    assert any("not promoted to geometry" in w for w in res.warnings)
+    assert any("Primary Bedroom <-> Bathroom 1" in w for w in res.warnings)
+    assert any("Living Area <-> Bathroom 2" in w for w in res.warnings)
+
+    workflow = build_review_workflow(
+        brief_extractor=_offline_extractor(),
+        raster_inspector=inspector,
+    )
+    state = workflow.invoke(
+        {
+            "run_id": "rev_ambig_doors",
+            "brief": CHALLENGE_BRIEF,
+            "constraints": CHALLENGE_CONSTRAINTS,
+            "plan_file_name": "ambig_doors.png",
+            "plan_file_bytes": buf.tobytes(),
+            "agent_statuses": {},
+            "events": [],
+            "errors": [],
+        }
+    )
+    assert not any(f.finding_id.startswith("priv_direct_") for f in state["specialist_findings"])
+
+
+def test_opening_spatial_consistency_gate_pixel_space() -> None:
+    img = np.full((400, 400, 3), 255, dtype=np.uint8)
+    ok, buf = cv2.imencode(".png", img)
+    assert ok
+
+    inspector = _make_mock_raster_inspector(
+        {
+            "rooms": [
+                {"label": "Room A", "bbox_1000": [50, 50, 400, 400]},
+                {"label": "Room B", "bbox_1000": [50, 400, 400, 750]},
+                {"label": "Room C", "bbox_1000": [600, 600, 950, 950]},
+            ],
+            "connections": [
+                {
+                    # Consistent: straddles shared wall between Room A (x=400) and Room B (x=400)
+                    "room_a_label": "Room A",
+                    "room_b_label": "Room B",
+                    "kind": "door",
+                    "door_arc_visible": True,
+                    "evidence_description": "Door arc at shared wall x=400.",
+                    "confidence": 0.9,
+                    "is_ambiguous": False,
+                    "opening_bbox_1000": [180, 380, 260, 420],
+                },
+                {
+                    # Far from both Room A and Room C (top-right corner)
+                    "room_a_label": "Room A",
+                    "room_b_label": "Room C",
+                    "kind": "door",
+                    "door_arc_visible": True,
+                    "evidence_description": "Hallucinated door far from both rooms.",
+                    "confidence": 0.99,
+                    "is_ambiguous": False,
+                    "opening_bbox_1000": [20, 850, 80, 920],
+                },
+                {
+                    # Near only Room B, far from Room C
+                    "room_a_label": "Room B",
+                    "room_b_label": "Room C",
+                    "kind": "opening",
+                    "door_arc_visible": False,
+                    "evidence_description": "Opening touching Room B only.",
+                    "confidence": 0.99,
+                    "is_ambiguous": False,
+                    "opening_bbox_1000": [200, 720, 260, 760],
+                },
+                {
+                    # Out-of-bounds bbox (> 1000)
+                    "room_a_label": "Room A",
+                    "room_b_label": "Room B",
+                    "kind": "opening",
+                    "door_arc_visible": False,
+                    "evidence_description": "Out of bounds opening.",
+                    "confidence": 0.95,
+                    "is_ambiguous": False,
+                    "opening_bbox_1000": [100, 100, 1200, 500],
+                },
+            ],
+        }
+    )
+    res = parse_plan_file("spatial_gate.png", buf.tobytes(), raster_inspector=inspector)
+    assert res.is_readable is True
+    assert res.geometry is not None
+    # Only the spatially consistent Room A <-> Room B candidate is promoted (still VISUALLY_INFERRED)
+    assert len(res.geometry.doors_and_openings) == 1
+    assert res.geometry.doors_and_openings[0].connects_rooms == ["room_a", "room_b"]
+    assert res.geometry.doors_and_openings[0].position is None
+    assert len(res.geometry.adjacencies) == 1
+    assert res.geometry.adjacencies[0].source_type == MeasurementSource.VISUALLY_INFERRED
+    assert any("not spatially consistent with both rooms" in w for w in res.warnings)
+    assert any("missing or invalid opening_bbox_1000" in w for w in res.warnings)
+
+
+def test_three_room_junction_opening_does_not_connect_unrelated_room_c() -> None:
+    img = np.full((400, 400, 3), 255, dtype=np.uint8)
+    ok, buf = cv2.imencode(".png", img)
+    assert ok
+
+    # Room A (top-left) and Room B (top-right) meet Room C (bottom) at y=500 (200px).
+    # The A/B opening at y=[440..490] (176..196px) is within the 12px buffer of Room C (200px).
+    inspector = _make_mock_raster_inspector(
+        {
+            "rooms": [
+                {"label": "Room A", "bbox_1000": [100, 100, 500, 500]},
+                {"label": "Room B", "bbox_1000": [100, 500, 500, 900]},
+                {"label": "Room C", "bbox_1000": [500, 100, 900, 900]},
+            ],
+            "connections": [
+                {
+                    "room_a_label": "Room A",
+                    "room_b_label": "Room B",
+                    "kind": "door",
+                    "door_arc_visible": True,
+                    "evidence_description": "Door swing arc on A/B wall near junction.",
+                    "confidence": 0.9,
+                    "is_ambiguous": False,
+                    "opening_bbox_1000": [440, 480, 490, 520],
+                }
+            ],
+        }
+    )
+    res = parse_plan_file("junction.png", buf.tobytes(), raster_inspector=inspector)
+    assert res.is_readable is True
+    assert res.scale_verified is False
+    assert res.geometry is not None
+    assert len(res.geometry.doors_and_openings) == 1
+    assert res.geometry.doors_and_openings[0].connects_rooms == ["room_a", "room_b"]
+    assert res.geometry.doors_and_openings[0].position is None
+    assert all("room_c" not in o.connects_rooms for o in res.geometry.doors_and_openings)
+    assert len(res.geometry.adjacencies) == 1
+    assert res.geometry.adjacencies[0].source_type == MeasurementSource.VISUALLY_INFERRED
+    assert all(
+        "room_c" not in (e.room_a, e.room_b) for e in res.geometry.adjacencies
+    )
+
+
+def test_verified_user_provided_json_door_still_generates_high_privacy_finding() -> None:
+    from app.agents.privacy_agent import PrivacyAgent
+    from app.models.schemas import OpeningGeometry
+
+    verified_geo = ApartmentGeometry(
+        units="m",
+        scale=ScaleInfo(
+            scale_ratio="1:50",
+            verified=True,
+            source_type=MeasurementSource.USER_PROVIDED,
+            source="Verified architectural CAD JSON",
+            confidence=1.0,
+        ),
+        rooms=[
+            RoomGeometry(room_id="living", label="Living Room", polygon=[(0, 0), (5, 0), (5, 4), (0, 4)]),
+            RoomGeometry(room_id="primary", label="Primary Bedroom", polygon=[(0, 4), (4, 4), (4, 7), (0, 7)]),
+        ],
+        doors_and_openings=[
+            OpeningGeometry(
+                opening_id="door_primary",
+                kind="door",
+                connects_rooms=["living", "primary"],
+                position=(2.0, 4.0),
+            )
+        ],
+    )
+    out = PrivacyAgent().analyze(None, verified_geo, analyze_geometry(verified_geo))
+    direct = [f for f in out.findings if f.finding_id == "priv_direct_door_primary"]
+    assert len(direct) == 1
+    assert direct[0].severity == Severity.HIGH
+    assert direct[0].requires_approval is True
+    assert all(ev.verified is True for ev in direct[0].evidence)
 
 
 def test_missing_or_invalid_bbox_never_receives_unrelated_opencv_polygon() -> None:

@@ -14,6 +14,7 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import BaseModel, Field, ValidationError
+from shapely.geometry import Polygon
 
 from app.config import Settings, get_settings
 from app.models.enums import MeasurementSource
@@ -40,8 +41,10 @@ Strict rules:
 1. Extract room labels only if visibly printed in the image.
 2. Provide approximate normalized bounding boxes [ymin, xmin, ymax, xmax] on a 0..1000 scale only for clearly bounded rooms.
 3. Report whether a north arrow and/or scale bar text is visibly drawn; never invent orientation or scale if not visible.
-4. Report door/opening connections or window presence only where visibly drawn in the image.
-5. Never invent metric dimensions or furniture coordinates not visible in the image.
+4. Never infer a door or opening connection merely because two room bounding boxes are adjacent or overlap.
+5. Report a connection only when a wall opening or door swing arc is visibly drawn, include its opening_bbox_1000 [ymin, xmin, ymax, xmax], describe the visible evidence, and set door_arc_visible=true only if a door swing arc is visibly drawn.
+6. Set is_ambiguous=true whenever the receiving room of a door or opening is uncertain. Do not fabricate opening locations or evidence descriptions.
+7. Never invent metric dimensions or furniture coordinates not visible in the image.
 """
 
 
@@ -56,6 +59,11 @@ class _VisionConnectionWire(BaseModel):
     room_a_label: str
     room_b_label: str
     kind: str = "opening"
+    door_arc_visible: bool = False
+    evidence_description: str = ""
+    confidence: float = 0.0
+    is_ambiguous: bool = False
+    opening_bbox_1000: list[int] | None = None
 
 
 class _GeminiRasterWireOutput(BaseModel):
@@ -78,6 +86,11 @@ class _VisionConnection(BaseModel):
     room_a_label: str = Field(..., min_length=1)
     room_b_label: str = Field(..., min_length=1)
     kind: str = "opening"
+    door_arc_visible: bool = False
+    evidence_description: str = ""
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    is_ambiguous: bool = False
+    opening_bbox_1000: list[int] | None = None
 
 
 class RasterVisionExtraction(BaseModel):
@@ -377,6 +390,7 @@ def _parse_image_plan(
         scale_text = vision.scale_text
 
         label_to_ids: dict[str, list[str]] = {}
+        room_polygons: dict[str, Polygon] = {}
         unpositioned_labels: list[str] = []
         for idx, v_room in enumerate(vision.rooms, start=1):
             label_clean = v_room.label.strip()
@@ -390,6 +404,7 @@ def _parse_image_plan(
 
             room_id = _slugify_room_id(label_clean, idx, used_room_ids)
             label_to_ids.setdefault(label_clean.lower(), []).append(room_id)
+            room_polygons[room_id] = Polygon(poly)
 
             rooms.append(
                 RoomGeometry(
@@ -418,22 +433,52 @@ def _parse_image_plan(
                 f"(no geometry invented): {', '.join(unpositioned_labels)}."
             )
 
+        rejected_connections: list[str] = []
         for idx, conn in enumerate(vision.connections, start=1):
             ids_a = label_to_ids.get(conn.room_a_label.strip().lower(), [])
             ids_b = label_to_ids.get(conn.room_b_label.strip().lower(), [])
+            label_pair = f"{conn.room_a_label.strip()} <-> {conn.room_b_label.strip()}"
             # Skip ambiguous duplicate-label connections instead of guessing which room instance
             if len(ids_a) != 1 or len(ids_b) != 1:
+                rejected_connections.append(f"{label_pair} (unresolved or duplicate room label)")
                 continue
             r_a, r_b = ids_a[0], ids_b[0]
             if r_a == r_b:
                 continue
+
             kind = conn.kind if conn.kind in ("door", "opening", "archway") else "opening"
+            evidence_desc = conn.evidence_description.strip()
+            opening_poly = _bbox_1000_to_pixel_polygon(conn.opening_bbox_1000, width, height)
+
+            # Gate promotion on concrete visible evidence; self-reported confidence alone cannot bypass checks.
+            rejection_reason: str | None = None
+            if conn.is_ambiguous:
+                rejection_reason = "marked ambiguous"
+            elif len(evidence_desc) < 5:
+                rejection_reason = "missing concrete visible evidence description"
+            elif opening_poly is None:
+                rejection_reason = "missing or invalid opening_bbox_1000"
+            elif kind == "door" and not conn.door_arc_visible:
+                rejection_reason = "no visible door swing arc reported"
+            elif not _opening_consistent_with_rooms(
+                opening_poly,
+                room_polygons.get(r_a),
+                room_polygons.get(r_b),
+                width,
+                height,
+            ):
+                rejection_reason = "opening_bbox_1000 is not spatially consistent with both rooms"
+
+            if rejection_reason is not None:
+                rejected_connections.append(f"{label_pair} ({rejection_reason})")
+                continue
+
             doors_and_openings.append(
                 OpeningGeometry(
                     opening_id=f"vis_open_{idx:03d}",
                     kind=kind,  # type: ignore[arg-type]
                     connects_rooms=[r_a, r_b],
-                    position=None,  # Never fabricate (0, 0) wall coordinates
+                    position=None,  # Never fabricate wall-point coordinates
                 )
             )
             adjacencies.append(
@@ -443,6 +488,12 @@ def _parse_image_plan(
                     connection_type="door" if kind == "door" else "opening",
                     source_type=MeasurementSource.VISUALLY_INFERRED,
                 )
+            )
+
+        if rejected_connections:
+            warnings.append(
+                "Unverified or ambiguous Vision connection(s) retained as metadata only "
+                f"(not promoted to geometry): {'; '.join(rejected_connections)}."
             )
     elif candidate_regions:
         # OpenCV-only fallback when enclosed regions are detected without Vision labels
@@ -636,6 +687,31 @@ def _bbox_1000_to_pixel_polygon(
     if x2 <= x1 or y2 <= y1:
         return None
     return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+
+
+def _opening_consistent_with_rooms(
+    opening_pts: list[tuple[float, float]],
+    room_a_poly: Polygon | None,
+    room_b_poly: Polygon | None,
+    width: int,
+    height: int,
+) -> bool:
+    """Verify in pixel space that an opening bbox is near both referenced room polygons.
+
+    Uses a conservative pixel margin (max(12 px, 3% of max image dimension)) to allow for
+    wall thickness and Vision bounding-box jitter without bridging across unrelated rooms.
+    """
+    if room_a_poly is None or room_b_poly is None:
+        return False
+    if not room_a_poly.is_valid or not room_b_poly.is_valid:
+        return False
+    opening_poly = Polygon(opening_pts)
+    if not opening_poly.is_valid or opening_poly.area <= 0:
+        return False
+
+    margin_px = max(12.0, 0.03 * float(max(width, height)))
+    expanded = opening_poly.buffer(margin_px)
+    return bool(expanded.intersects(room_a_poly) and expanded.intersects(room_b_poly))
 
 
 def _slugify_room_id(label: str, idx: int, used_ids: set[str] | None = None) -> str:

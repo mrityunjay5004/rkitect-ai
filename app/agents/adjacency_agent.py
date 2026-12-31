@@ -80,6 +80,41 @@ class AdjacencyAgent:
         primaries = [rid for rid, lbl in room_labels.items() if "primary" in lbl]
 
         # Check kitchen <-> living/dining adjacency
+        if is_raster_inferred:
+            findings.append(
+                Finding(
+                    finding_id="adj_raster_unverified",
+                    category=FindingCategory.ADJACENCY,
+                    title="Raster-derived room adjacencies require architect confirmation",
+                    description=(
+                        f"{len(edges)} candidate adjacency edge(s) were visually inferred from an unverified "
+                        "raster image. No confirmed exposure, isolation, or shared-wall claims are made."
+                    ),
+                    severity=Severity.INFO,
+                    confidence=0.35,
+                    evidence=[
+                        make_evidence(
+                            "shapely.derived_adjacencies",
+                            f"{len(edges)} VISUALLY_INFERRED raster edge(s).",
+                            verified=False,
+                        )
+                    ],
+                    assumptions=[
+                        "Raster room connections are unverified and may omit or misassign openings."
+                    ],
+                    recommendation="Confirm kitchen, social, and bedroom adjacencies on a verified scaled plan.",
+                    requires_approval=False,
+                    decision_status=DecisionStatus.PENDING,
+                )
+            )
+            return SpecialistAgentOutput(
+                agent_name=self.name,
+                status="completed",
+                findings=findings,
+                missing_information=missing,
+                latency_ms=max(1, int((time.perf_counter() - start) * 1000)),
+            )
+
         if kitchens and (livings or dinings):
             k_id = kitchens[0]
             social_ids = set(livings + dinings)
