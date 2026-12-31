@@ -792,9 +792,22 @@ def detect_uncertainties(
             source="Client brief / Known constraints",
         )
 
-    # Merge any additional LLM-provided uncertainties/ambiguities
+    # Merge any additional LLM-provided uncertainties/ambiguities without duplicating canonical topics
     if structured_brief is not None:
+        canonical_covered: list[tuple[str, tuple[str, ...]]] = [
+            ("missing north direction", ("north direction", "true north", "north arrow", "solar orientation")),
+            ("missing or unreliable drawing scale", ("drawing scale", "plan scale", "unreliable scale")),
+            ("missing window information", ("window location", "window size", "window sill", "sill height")),
+            ("missing neighbouring-building information", ("neighbouring building", "neighboring building", "building setbacks", "overshadowing")),
+            ("unspecified furniture dimensions", ("furniture dimensions", "table dimensions")),
+        ]
         for item in structured_brief.missing_information:
+            item_lower = f"{item.topic} {item.description}".lower()
+            if any(
+                canon in seen_topics and any(kw in item_lower for kw in kws)
+                for canon, kws in canonical_covered
+            ):
+                continue
             add_uncertainty(
                 topic=item.topic,
                 category=item.category,
@@ -1091,13 +1104,21 @@ def generate_clarification_questions(
         )
 
     if llm_questions:
+        canonical_q_keywords: list[tuple[str, tuple[str, ...]]] = [
+            ("north_direction", ("north direction", "true north", "north arrow", "solar orientation")),
+            ("drawing_scale_dimensions", ("drawing scale", "plan scale", "confirmed scale", "verified floor-plan dimensions")),
+            ("bedroom_2_primary_use", ("bedroom 2", "bedroom/study", "bedroom / study", "study primary")),
+            ("eight_seat_dining_mandatory", ("eight-seat", "8-seat", "eight seat", "8 seat")),
+            ("windows_and_neighbours", ("window location", "sill height", "sill-height", "neighbouring building", "neighboring building")),
+            ("storage_vs_circulation_priority", ("hallway width", "corridor storage", "hallway storage", "storage vs", "built-in joinery")),
+        ]
         for q in llm_questions:
-            if len(questions) >= 8:
+            if len(questions) >= 12:
                 break
-            q_lower = q.question.lower()
+            q_lower = f"{q.related_to} {q.question}".lower()
             if any(
-                keyword in q_lower
-                for keyword in ("north", "scale", "bedroom 2", "eight-seat", "sill", "neighbour")
+                key in seen_topics and any(kw in q_lower for kw in kws)
+                for key, kws in canonical_q_keywords
             ):
                 continue
             add_question(
