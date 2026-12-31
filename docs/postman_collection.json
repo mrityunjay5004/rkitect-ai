@@ -1,0 +1,93 @@
+{
+  "info": {
+    "name": "RKitect AI API",
+    "_postman_id": "a1b2c3d4-rkitect-ai-v1",
+    "description": "Agentic Architectural Design Review System API collection",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://127.0.0.1:8000" },
+    { "key": "run_id", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/health"
+      }
+    },
+    {
+      "name": "Create Full Review (Challenge Brief)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"brief\": \"Design a compact two-bedroom apartment for a couple who work from home and occasionally host parents. The living room should feel open, the kitchen should be visually connected but not fully exposed, and the primary bedroom should feel private. Maximise storage without making circulation feel narrow.\",\n  \"constraints\": [\n    \"Apartment area: approximately 92 sq m.\",\n    \"The north direction is not supplied.\",\n    \"The plan labels one room as Bedroom 2 / Study.\",\n    \"The client requests both an eight-seat dining table and an open-feeling living room.\",\n    \"The drawing scale may be missing or unreliable.\",\n    \"No information is supplied about window sill heights or neighbouring buildings.\"\n  ],\n  \"run_full_review\": true\n}"
+        },
+        "url": "{{base_url}}/v1/reviews"
+      }
+    },
+    {
+      "name": "Upload Plan File Review",
+      "request": {
+        "method": "POST",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "brief",
+              "value": "Design a compact two-bedroom apartment for a couple who work from home and occasionally host parents.",
+              "type": "text"
+            },
+            {
+              "key": "constraints_json",
+              "value": "[\"Apartment area: approximately 92 sq m.\",\"The north direction is not supplied.\"]",
+              "type": "text"
+            },
+            {
+              "key": "plan_file",
+              "type": "file",
+              "src": "sample_data/compact_two_bed_apartment.json"
+            }
+          ]
+        },
+        "url": "{{base_url}}/v1/reviews/upload"
+      }
+    },
+    {
+      "name": "Get Review Run",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/v1/reviews/{{run_id}}"
+      }
+    },
+    {
+      "name": "Run Brief Extraction Only",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/reviews/{{run_id}}/brief"
+      }
+    },
+    {
+      "name": "Run Full LangGraph Workflow",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/reviews/{{run_id}}/run"
+      }
+    },
+    {
+      "name": "Submit Approval Decision",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"finding_id\": \"priv_direct_door_primary\",\n  \"decision\": \"accepted\",\n  \"reviewer_note\": \"Approved by architect.\"\n}"
+        },
+        "url": "{{base_url}}/v1/reviews/{{run_id}}/decisions"
+      }
+    }
+  ]
+}

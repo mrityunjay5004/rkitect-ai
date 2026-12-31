@@ -1,0 +1,186 @@
+{
+  "source_asset": "Original RKitect AI test fixture (synthetic geometry for deterministic testing; not extracted from a real architectural drawing)",
+  "units": "m",
+  "north_direction": null,
+  "north_source_type": "UNKNOWN",
+  "scale": {
+    "scale_ratio": null,
+    "pixels_per_meter": null,
+    "verified": false,
+    "source_type": "UNKNOWN",
+    "source": "Scale unverified per challenge constraints",
+    "confidence": 0.2
+  },
+  "boundary": [[0.0, 0.0], [11.5, 0.0], [11.5, 8.0], [0.0, 8.0]],
+  "rooms": [
+    {
+      "room_id": "living_room",
+      "label": "Living Room",
+      "polygon": [[0.0, 0.0], [5.5, 0.0], [5.5, 4.5], [0.0, 4.5]],
+      "has_window": true,
+      "is_private": false
+    },
+    {
+      "room_id": "dining_area",
+      "label": "Dining Area",
+      "polygon": [[5.5, 0.0], [8.5, 0.0], [8.5, 4.5], [5.5, 4.5]],
+      "has_window": false,
+      "is_private": false
+    },
+    {
+      "room_id": "kitchen",
+      "label": "Kitchen",
+      "polygon": [[8.5, 0.0], [11.5, 0.0], [11.5, 3.2], [8.5, 3.2]],
+      "has_window": true,
+      "is_private": false
+    },
+    {
+      "room_id": "corridor",
+      "label": "Entry / Corridor",
+      "polygon": [[4.5, 4.5], [11.5, 4.5], [11.5, 5.4], [4.5, 5.4]],
+      "has_window": false,
+      "is_private": false
+    },
+    {
+      "room_id": "primary_bedroom",
+      "label": "Primary Bedroom",
+      "polygon": [[0.0, 4.5], [4.5, 4.5], [4.5, 8.0], [0.0, 8.0]],
+      "has_window": true,
+      "is_private": true
+    },
+    {
+      "room_id": "bedroom_2_study",
+      "label": "Bedroom 2 / Study",
+      "polygon": [[4.5, 5.4], [8.5, 5.4], [8.5, 8.0], [4.5, 8.0]],
+      "has_window": true,
+      "is_private": true
+    },
+    {
+      "room_id": "bathroom",
+      "label": "Bathroom",
+      "polygon": [[8.5, 5.4], [11.5, 5.4], [11.5, 8.0], [8.5, 8.0]],
+      "has_window": false,
+      "is_private": true
+    }
+  ],
+  "doors_and_openings": [
+    {
+      "opening_id": "door_primary",
+      "kind": "door",
+      "connects_rooms": ["living_room", "primary_bedroom"],
+      "position": [2.2, 4.5],
+      "swing_polygon": [[2.2, 4.5], [3.0, 4.5], [3.0, 5.3], [2.2, 5.3]]
+    },
+    {
+      "opening_id": "door_bed2",
+      "kind": "door",
+      "connects_rooms": ["corridor", "bedroom_2_study"],
+      "position": [6.0, 5.4]
+    },
+    {
+      "opening_id": "door_bath",
+      "kind": "door",
+      "connects_rooms": ["corridor", "bathroom"],
+      "position": [9.5, 5.4]
+    },
+    {
+      "opening_id": "opening_kitchen_dining",
+      "kind": "opening",
+      "connects_rooms": ["dining_area", "kitchen"],
+      "position": [8.5, 1.8]
+    },
+    {
+      "opening_id": "opening_living_dining",
+      "kind": "opening",
+      "connects_rooms": ["living_room", "dining_area"],
+      "position": [5.5, 2.2]
+    },
+    {
+      "opening_id": "opening_dining_corridor",
+      "kind": "opening",
+      "connects_rooms": ["dining_area", "corridor"],
+      "position": [6.5, 4.5]
+    }
+  ],
+  "windows": [
+    {
+      "window_id": "win_living_1",
+      "room_id": "living_room",
+      "wall_orientation": null,
+      "position": [2.5, 0.0],
+      "sill_height": null
+    },
+    {
+      "window_id": "win_kitchen_1",
+      "room_id": "kitchen",
+      "wall_orientation": null,
+      "position": [10.0, 0.0],
+      "sill_height": null
+    },
+    {
+      "window_id": "win_primary_1",
+      "room_id": "primary_bedroom",
+      "wall_orientation": null,
+      "position": [2.0, 8.0],
+      "sill_height": null
+    },
+    {
+      "window_id": "win_bed2_1",
+      "room_id": "bedroom_2_study",
+      "wall_orientation": null,
+      "position": [6.5, 8.0],
+      "sill_height": null
+    }
+  ],
+  "furniture": [
+    {
+      "furniture_id": "furn_sofa",
+      "name": "3-Seat Sofa",
+      "room_id": "living_room",
+      "polygon": [[0.6, 1.0], [2.8, 1.0], [2.8, 2.0], [0.6, 2.0]],
+      "source_type": "USER_PROVIDED",
+      "source": "Original RKitect AI test fixture",
+      "verified": false
+    },
+    {
+      "furniture_id": "furn_dining_8",
+      "name": "Eight-Seat Dining Table",
+      "room_id": "dining_area",
+      "polygon": [[5.8, 1.0], [8.2, 1.0], [8.2, 2.2], [5.8, 2.2]],
+      "source_type": "USER_PROVIDED",
+      "source": "Original RKitect AI test fixture",
+      "verified": false
+    },
+    {
+      "furniture_id": "furn_kitchen_counter",
+      "name": "Kitchen Counter",
+      "room_id": "kitchen",
+      "polygon": [[10.7, 0.2], [11.4, 0.2], [11.4, 2.8], [10.7, 2.8]],
+      "source_type": "USER_PROVIDED",
+      "source": "Original RKitect AI test fixture",
+      "verified": false
+    },
+    {
+      "furniture_id": "furn_queen_bed",
+      "name": "Queen Bed",
+      "room_id": "primary_bedroom",
+      "polygon": [[0.8, 5.8], [2.4, 5.8], [2.4, 7.8], [0.8, 7.8]],
+      "source_type": "USER_PROVIDED",
+      "source": "Original RKitect AI test fixture",
+      "verified": false
+    },
+    {
+      "furniture_id": "furn_wfh_desk",
+      "name": "WFH Desk",
+      "room_id": "bedroom_2_study",
+      "polygon": [[4.8, 6.8], [6.4, 6.8], [6.4, 7.5], [4.8, 7.5]],
+      "source_type": "USER_PROVIDED",
+      "source": "Original RKitect AI test fixture",
+      "verified": false
+    }
+  ],
+  "notes": [
+    "Synthetic ~92 sq m two-bedroom layout for deterministic testing.",
+    "North direction, window sill heights, and verified scale are intentionally omitted."
+  ]
+}
