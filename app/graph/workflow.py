@@ -19,7 +19,7 @@ from app.graph.state import ReviewGraphState
 from app.models.enums import DecisionStatus, ReviewStatus, Severity
 from app.models.schemas import ApprovalItem, ErrorDetail, Finding, SpecialistAgentOutput, SynthesisResult
 from app.tools.geometry import analyze_geometry
-from app.tools.plan_parser import parse_plan_file
+from app.tools.plan_parser import GeminiRasterInspector, parse_plan_file
 from app.tools.validators import (
     PlanValidationError,
     structured_plan_to_geometry,
@@ -30,6 +30,7 @@ from app.tools.validators import (
 def build_review_workflow(
     brief_extractor: BriefExtractor | None = None,
     specialists: dict[str, Any] | None = None,
+    raster_inspector: GeminiRasterInspector | None = None,
 ) -> Any:
     """Compile and return the LangGraph architectural review workflow."""
     extractor = brief_extractor or BriefExtractor()
@@ -184,6 +185,7 @@ def build_review_workflow(
             parse_result = parse_plan_file(
                 state.get("plan_file_name") or "plan",
                 state["plan_file_bytes"] or b"",
+                raster_inspector=raster_inspector,
             )
             if not parse_result.is_readable:
                 statuses["plan_validation"] = "failed"
@@ -213,13 +215,23 @@ def build_review_workflow(
         if geometry is not None:
             try:
                 warnings = validate_apartment_geometry(geometry)
-                statuses["plan_validation"] = "completed"
+                if parse_result is not None and parse_result.is_degraded:
+                    statuses["plan_validation"] = "degraded"
+                    event_type = "plan_degraded"
+                else:
+                    statuses["plan_validation"] = "completed"
+                    event_type = "plan_validated"
                 events.append(
                     {
                         "agent_name": "plan_validation",
-                        "event_type": "plan_validated",
+                        "event_type": event_type,
                         "latency_ms": max(1, int((time.perf_counter() - start) * 1000)),
-                        "payload": {"warnings": warnings, "rooms": len(geometry.rooms)},
+                        "payload": {
+                            "warnings": warnings,
+                            "rooms": len(geometry.rooms),
+                            "scale_verified": geometry.scale.verified,
+                            "vision_status": parse_result.vision_status if parse_result else "not_applicable",
+                        },
                     }
                 )
                 return {

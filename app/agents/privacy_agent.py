@@ -2,7 +2,7 @@
 
 import time
 
-from app.models.enums import DecisionStatus, FindingCategory, Severity
+from app.models.enums import DecisionStatus, FindingCategory, MeasurementSource, Severity
 from app.models.schemas import (
     ApartmentGeometry,
     Finding,
@@ -74,6 +74,10 @@ class PrivacyAgent:
             if any(k in lbl for k in ("bedroom", "primary", "bath", "study"))
         }
 
+        is_raster_inferred = (
+            geometry.units == "px"
+            or geometry.scale.source_type == MeasurementSource.VISUALLY_INFERRED
+        )
         for opening in geometry.doors_and_openings:
             connected = set(opening.connects_rooms)
             pub_hit = connected & public_ids
@@ -89,24 +93,36 @@ class PrivacyAgent:
                         description=(
                             f"Opening '{opening.opening_id}' connects '{priv_names}' directly to '{pub_names}' "
                             "without an intermediate hallway or privacy vestibule."
+                            + (
+                                " Note: connection is visually inferred from an unverified raster image."
+                                if is_raster_inferred
+                                else ""
+                            )
                         ),
-                        severity=Severity.HIGH,
-                        confidence=0.9,
+                        severity=Severity.MEDIUM if is_raster_inferred else Severity.HIGH,
+                        confidence=0.45 if is_raster_inferred else 0.9,
                         evidence=[
                             make_evidence(
                                 f"geometry.doors_and_openings.{opening.opening_id}",
                                 f"Connects {opening.connects_rooms}",
-                                verified=True,
+                                verified=not is_raster_inferred,
                             )
                         ],
-                        assumptions=[
-                            "Acoustic and visual exposure depends on door solid-core rating and swing direction."
-                        ],
+                        assumptions=(
+                            [
+                                "Door connection was visually inferred from an unverified raster plan; confirm on a scaled drawing.",
+                                "Acoustic and visual exposure depends on door solid-core rating and swing direction.",
+                            ]
+                            if is_raster_inferred
+                            else [
+                                "Acoustic and visual exposure depends on door solid-core rating and swing direction."
+                            ]
+                        ),
                         recommendation=(
                             "Introduce a short privacy lobby/corridor buffer or reorient the door swing "
                             "away from main living sightlines."
                         ),
-                        requires_approval=True,
+                        requires_approval=not is_raster_inferred,
                         decision_status=DecisionStatus.PENDING,
                     )
                 )

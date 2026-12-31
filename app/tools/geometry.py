@@ -113,26 +113,32 @@ def analyze_geometry(geometry: ApartmentGeometry) -> GeometryAnalysisResult:
         if boundary_poly.is_valid:
             total_area_val = round(float(boundary_poly.area), 3)
 
-    # Derived room-to-room adjacency (touching or overlapping within 0.05 tolerance)
+    # Derived room-to-room adjacency (never apply meter tolerances directly to pixel-space geometry)
     derived_adjacencies: list[RoomAdjacencyEdge] = list(geometry.adjacencies)
     existing_pairs = {tuple(sorted((e.room_a, e.room_b))) for e in derived_adjacencies}
     room_ids = list(room_polys.keys())
-    for i in range(len(room_ids)):
-        for j in range(i + 1, len(room_ids)):
-            r_a, r_b = room_ids[i], room_ids[j]
-            pair = tuple(sorted((r_a, r_b)))
-            if pair in existing_pairs:
-                continue
-            if room_polys[r_a].distance(room_polys[r_b]) <= 0.05:
-                derived_adjacencies.append(
-                    RoomAdjacencyEdge(
-                        room_a=r_a,
-                        room_b=r_b,
-                        connection_type="shared_wall",
-                        source_type=MeasurementSource.DERIVED,
+    if geometry.units != "px":
+        derived_source = (
+            MeasurementSource.DERIVED
+            if (scale_verified and geometry.scale.source_type != MeasurementSource.VISUALLY_INFERRED)
+            else MeasurementSource.VISUALLY_INFERRED
+        )
+        for i in range(len(room_ids)):
+            for j in range(i + 1, len(room_ids)):
+                r_a, r_b = room_ids[i], room_ids[j]
+                pair = tuple(sorted((r_a, r_b)))
+                if pair in existing_pairs:
+                    continue
+                if room_polys[r_a].distance(room_polys[r_b]) <= 0.05:
+                    derived_adjacencies.append(
+                        RoomAdjacencyEdge(
+                            room_a=r_a,
+                            room_b=r_b,
+                            connection_type="shared_wall",
+                            source_type=derived_source,
+                        )
                     )
-                )
-                existing_pairs.add(pair)
+                    existing_pairs.add(pair)
 
     # Check disconnected rooms when doors/openings are supplied
     disconnected_rooms: list[str] = []

@@ -31,7 +31,8 @@ class DaylightAgent:
         north_missing = (
             geometry is None
             or not geometry.north_direction
-            or geometry.north_source_type == MeasurementSource.UNKNOWN
+            or geometry.north_source_type
+            in (MeasurementSource.UNKNOWN, MeasurementSource.VISUALLY_INFERRED)
         )
         if north_missing:
             missing.append("North direction is not supplied.")
@@ -88,6 +89,13 @@ class DaylightAgent:
             )
 
         if geometry_analysis and geometry_analysis.windowless_rooms:
+            is_raster_inferred = (
+                geometry is not None
+                and (
+                    geometry.units == "px"
+                    or geometry.scale.source_type == MeasurementSource.VISUALLY_INFERRED
+                )
+            )
             rooms_str = ", ".join(geometry_analysis.windowless_rooms)
             findings.append(
                 Finding(
@@ -98,18 +106,22 @@ class DaylightAgent:
                         f"Supplied geometry indicates no windows assigned to: {rooms_str}. "
                         "Habitable rooms without direct windows rely on borrowed light or mechanical ventilation."
                     ),
-                    severity=Severity.HIGH,
-                    confidence=0.85,
+                    severity=Severity.MEDIUM if is_raster_inferred else Severity.HIGH,
+                    confidence=0.4 if is_raster_inferred else 0.85,
                     evidence=[
                         make_evidence(
                             "geometry.windows",
                             f"Rooms with zero window entries: {rooms_str}",
-                            verified=True,
+                            verified=not is_raster_inferred,
                         )
                     ],
-                    assumptions=["Assumes window list in supplied geometry is complete."],
+                    assumptions=(
+                        ["Window presence was visually inferred from an unverified raster image."]
+                        if is_raster_inferred
+                        else ["Assumes window list in supplied geometry is complete."]
+                    ),
                     recommendation="Verify whether internal rooms are non-habitable or require borrowed daylight.",
-                    requires_approval=True,
+                    requires_approval=not is_raster_inferred,
                     decision_status=DecisionStatus.PENDING,
                 )
             )

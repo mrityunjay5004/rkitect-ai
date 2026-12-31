@@ -97,7 +97,7 @@ class ClearanceAgent:
                     )
                 )
 
-        if geometry_analysis:
+        if geometry_analysis and geometry.units != "px":
             tight_items = [
                 c
                 for c in geometry_analysis.furniture_clearances

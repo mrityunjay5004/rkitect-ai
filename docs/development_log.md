@@ -85,3 +85,13 @@ This log records actual implementation decisions, prompts, corrections, and reje
    - Updated `specialist_analysis_node._run_one` to measure actual elapsed `latency_ms` even when a specialist raises an exception.
 4. **Regression Tests (`tests/test_production_readiness.py`)**:
    - Added 3 regression tests (`test_escalated_conflict_creates_pending_approval_item_and_persists_decision`, `test_unverifiable_brief_only_run_does_not_create_false_conflicts_or_approvals`, `test_unknown_vs_assumed_epistemic_normalization`); all 39 tests pass.
+
+## Raster Floor-Plan Ingestion Audit & Fix (Run `rev_382a5279b04f`)
+
+### Root Cause
+`_parse_image_plan` in `app/tools/plan_parser.py` only ran Canny edge counting and returned an empty `ApartmentGeometry(rooms=[])`, causing `plan_validation_node` to report `rooms=0` and skip `geometry_processing_node`.
+
+### Implemented Fix
+1. **OpenCV Enclosed-Region Detection (`app/tools/plan_parser.py`)**: Added `_extract_enclosed_regions` using morphological wall closing and connected-component enclosure filtering (`solidity >= 0.45`, bounded away from image edges) in pixel space (`units="px"`, `MeasurementSource.VISUALLY_INFERRED`, `verified=False`).
+2. **Schema-Validated Gemini Vision Inspection (`GeminiRasterInspector`)**: Added optional multimodal extraction for visible room labels, normalized bounding boxes, candidate north arrow, candidate scale bar, and visible door/opening connections—never promoting raster-inferred scale, north orientation, or dimensions to `VERIFIED`.
+3. **Explicit Degraded Status & Pixel-Space Specialist Guards (`app/graph/workflow.py`, `app/agents/`)**: When no rooms can be extracted from a raster image, `plan_validation` logs `plan_degraded` (`rooms=0`) and skips geometry processing; when pixel-space candidate rooms exist, `CirculationAgent` and `ClearanceAgent` avoid applying metric `0.85m`/`0.75m` thresholds to pixel units, and `DaylightAgent` treats `VISUALLY_INFERRED` north orientation as unverified.

@@ -2,7 +2,7 @@
 
 import time
 
-from app.models.enums import DecisionStatus, FindingCategory, Severity
+from app.models.enums import DecisionStatus, FindingCategory, MeasurementSource, Severity
 from app.models.schemas import (
     ApartmentGeometry,
     Finding,
@@ -62,6 +62,10 @@ class CirculationAgent:
         if not scale_verified:
             missing.append("Drawing scale is unverified; pathway widths cannot be confirmed.")
 
+        is_raster_inferred = (
+            geometry.units == "px"
+            or geometry.scale.source_type == MeasurementSource.VISUALLY_INFERRED
+        )
         if geometry_analysis.disconnected_rooms:
             rooms_str = ", ".join(geometry_analysis.disconnected_rooms)
             findings.append(
@@ -72,18 +76,22 @@ class CirculationAgent:
                     description=(
                         f"Rooms ({rooms_str}) have no recorded door or opening in doors_and_openings."
                     ),
-                    severity=Severity.HIGH,
-                    confidence=0.85,
+                    severity=Severity.MEDIUM if is_raster_inferred else Severity.HIGH,
+                    confidence=0.4 if is_raster_inferred else 0.85,
                     evidence=[
                         make_evidence(
                             "geometry.doors_and_openings",
                             f"Rooms missing opening links: {rooms_str}",
-                            verified=True,
+                            verified=not is_raster_inferred,
                         )
                     ],
-                    assumptions=[],
+                    assumptions=(
+                        ["Openings were visually inferred from an unverified raster image; some doors may be undetected."]
+                        if is_raster_inferred
+                        else []
+                    ),
                     recommendation="Confirm door locations and swing directions for all enclosed rooms.",
-                    requires_approval=True,
+                    requires_approval=not is_raster_inferred,
                     decision_status=DecisionStatus.PENDING,
                 )
             )
@@ -117,12 +125,16 @@ class CirculationAgent:
                 )
             )
 
-        tight_paths = [
-            c
-            for c in geometry_analysis.furniture_clearances
-            if c.min_perimeter_clearance.value is not None
-            and c.min_perimeter_clearance.value < 0.85
-        ]
+        tight_paths = (
+            [
+                c
+                for c in geometry_analysis.furniture_clearances
+                if c.min_perimeter_clearance.value is not None
+                and c.min_perimeter_clearance.value < 0.85
+            ]
+            if geometry.units != "px"
+            else []
+        )
         if tight_paths:
             details = "; ".join(
                 f"{c.furniture_name} in {c.room_id} ({c.min_perimeter_clearance.value} {c.min_perimeter_clearance.unit})"

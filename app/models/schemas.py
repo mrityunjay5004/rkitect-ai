@@ -93,7 +93,7 @@ class OpeningGeometry(BaseModel):
     opening_id: str = Field(..., min_length=1)
     kind: Literal["door", "opening", "archway"] = "door"
     connects_rooms: list[str] = Field(default_factory=list)
-    position: tuple[float, float]
+    position: tuple[float, float] | None = None
     width: SourcedDimension | None = None
     swing_polygon: list[tuple[float, float]] | None = None
 
@@ -104,7 +104,7 @@ class WindowGeometry(BaseModel):
     window_id: str = Field(..., min_length=1)
     room_id: str = Field(..., min_length=1)
     wall_orientation: str | None = None
-    position: tuple[float, float]
+    position: tuple[float, float] | None = None
     width: SourcedDimension | None = None
     sill_height: SourcedDimension | None = None
 
