@@ -535,7 +535,6 @@ The system deliberately reports these limitations instead of producing unsupport
 |---|---|
 | [`docs/architecture.md`](docs/architecture.md) | Architecture and component design |
 | [`docs/evaluation.md`](docs/evaluation.md) | Challenge evaluation and technical evidence |
-| [`docs/demo_script.md`](docs/demo_script.md) | Five-minute demo walkthrough |
 | [`docs/api_examples.md`](docs/api_examples.md) | API request and response examples |
 | [`docs/postman_collection.json`](docs/postman_collection.json) | Importable Postman collection |
 | [`docs/development_log.md`](docs/development_log.md) | Engineering decisions and development history |
